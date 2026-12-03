@@ -1,0 +1,26 @@
+import type { CanvasElement } from "@/types";
+
+export interface BoardSummary {
+  id: string;
+  title: string;
+  elementCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BoardDetail {
+  id: string;
+  title: string;
+  viewport: { x: number; y: number; scale: number };
+  elements: CanvasElement[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SessionInfo {
+  id: string;
+  boardId: string;
+  name: string;
+  color: string;
+  lastSeenAt: number;
+}

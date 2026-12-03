@@ -1,0 +1,20 @@
+import { MAX_UPLOAD_BYTES, saveImageUpload } from "@/lib/uploads";
+
+export async function POST(request: Request) {
+  const contentType = request.headers.get("content-type") ?? "";
+  const length = Number(request.headers.get("content-length") ?? 0);
+  if (length > MAX_UPLOAD_BYTES) {
+    return Response.json({ error: "Immagine troppo grande" }, { status: 413 });
+  }
+
+  const data = Buffer.from(await request.arrayBuffer());
+  const url = saveImageUpload(data, contentType);
+  if (!url) {
+    return Response.json(
+      { error: "Formato immagine non supportato o file troppo grande" },
+      { status: 415 }
+    );
+  }
+
+  return Response.json({ url }, { status: 201 });
+}

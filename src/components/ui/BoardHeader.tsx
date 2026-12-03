@@ -1,0 +1,156 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, Check, CloudOff, Loader2 } from "lucide-react";
+import { useBoardStore } from "@/store/useBoardStore";
+import type { SessionInfo } from "@/types/api";
+
+interface BoardHeaderProps {
+  sessions: SessionInfo[];
+  currentSessionId: string | null;
+}
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).slice(0, 2);
+  return parts.map((p) => p[0]?.toUpperCase() ?? "").join("") || "?";
+}
+
+function SaveIndicator() {
+  const saveStatus = useBoardStore((s) => s.saveStatus);
+  const lastSavedAt = useBoardStore((s) => s.lastSavedAt);
+  const [, force] = useState(0);
+
+  // aggiorna il testo relativo ("Salvato 2 min fa") senza salvataggi extra
+  useEffect(() => {
+    const t = setInterval(() => force((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
+  if (saveStatus === "saving") {
+    return (
+      <span className="flex items-center gap-1.5 text-xs text-neutral-500">
+        <Loader2 size={13} className="animate-spin" /> Salvataggio…
+      </span>
+    );
+  }
+
+  if (saveStatus === "error") {
+    return (
+      <span className="flex items-center gap-1.5 text-xs text-red-600">
+        <CloudOff size={13} /> Errore di salvataggio
+      </span>
+    );
+  }
+
+  if (saveStatus === "saved") {
+    const when = lastSavedAt ? relativeTime(lastSavedAt) : "";
+    return (
+      <span className="flex items-center gap-1.5 text-xs text-neutral-500" title={lastSavedAt ? new Date(lastSavedAt).toLocaleString("it-IT") : undefined}>
+        <Check size={13} /> Salvato{when ? ` ${when}` : ""}
+      </span>
+    );
+  }
+
+  return null;
+}
+
+function relativeTime(timestamp: number): string {
+  const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
+  if (seconds < 10) return "ora";
+  if (seconds < 60) return `${seconds}s fa`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min fa`;
+  const hours = Math.round(minutes / 60);
+  return `${hours} h fa`;
+}
+
+export default function BoardHeader({ sessions, currentSessionId }: BoardHeaderProps) {
+  const boardTitle = useBoardStore((s) => s.boardTitle);
+  const setBoardTitle = useBoardStore((s) => s.setBoardTitle);
+  const [draft, setDraft] = useState(boardTitle);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setDraft(boardTitle);
+  }, [boardTitle]);
+
+  useEffect(() => {
+    document.title = boardTitle ? `${boardTitle} · Murazo` : "Murazo";
+  }, [boardTitle]);
+
+  const commit = () => {
+    const next = draft.trim();
+    if (!next) {
+      setDraft(boardTitle);
+      return;
+    }
+    if (next !== boardTitle) setBoardTitle(next);
+  };
+
+  return (
+    <div className="absolute top-4 left-4 z-50 flex items-center gap-2 max-w-[calc(50vw-8rem)]">
+      <Link
+        href="/"
+        title="Tutte le board"
+        className="flex items-center justify-center w-9 h-9 bg-white rounded-xl shadow-lg border border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-50 transition-colors"
+      >
+        <ArrowLeft size={17} />
+      </Link>
+
+      <div className="flex items-center gap-3 bg-white rounded-xl shadow-lg border border-neutral-200 pl-3 pr-2 py-1.5 min-w-0 overflow-hidden">
+        <input
+          ref={inputRef}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+              inputRef.current?.blur();
+            }
+            if (e.key === "Escape") {
+              setDraft(boardTitle);
+              inputRef.current?.blur();
+            }
+          }}
+          spellCheck={false}
+          aria-label="Titolo della board"
+          className="w-44 min-w-0 truncate text-sm font-semibold text-neutral-900 bg-transparent rounded-md px-1.5 py-1 outline-none hover:bg-neutral-100 focus:bg-neutral-100 focus:ring-2 focus:ring-neutral-900/10 transition-colors"
+        />
+
+        <span className="h-4 w-px bg-neutral-200 shrink-0" />
+
+        <div className="shrink-0">
+          <SaveIndicator />
+        </div>
+
+        {sessions.length > 0 && (
+          <>
+            <span className="h-4 w-px bg-neutral-200 shrink-0" />
+            <div className="flex items-center shrink-0">
+              {sessions.slice(0, 5).map((session, index) => (
+                <div
+                  key={session.id}
+                  title={session.id === currentSessionId ? `${session.name} (tu)` : session.name}
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold text-white border-2 border-white ${
+                    index > 0 ? "-ml-2" : ""
+                  } ${session.id === currentSessionId ? "ring-2 ring-neutral-900/20" : ""}`}
+                  style={{ backgroundColor: session.color }}
+                >
+                  {initials(session.name)}
+                </div>
+              ))}
+              {sessions.length > 5 && (
+                <div className="-ml-2 w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-semibold text-neutral-600 bg-neutral-100 border-2 border-white">
+                  +{sessions.length - 5}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

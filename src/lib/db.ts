@@ -1,0 +1,232 @@
+import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+import path from "node:path";
+import { nanoid } from "nanoid";
+import type { CanvasElement } from "@/types";
+import type { BoardDetail, BoardSummary, SessionInfo } from "@/types/api";
+
+const DB_PATH = process.env.MURAZO_DB ?? path.join(process.cwd(), "data", "murazo.db");
+
+type Row = Record<string, unknown>;
+
+declare global {
+  // evita di riaprire il database ad ogni hot reload in sviluppo
+  var __murazoDb: DatabaseSync | undefined;
+}
+
+function openDatabase(): DatabaseSync {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  const db = new DatabaseSync(DB_PATH);
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA foreign_keys = ON");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS boards (
+      id         TEXT PRIMARY KEY,
+      title      TEXT NOT NULL,
+      viewport   TEXT NOT NULL DEFAULT '{"x":0,"y":0,"scale":1}',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS elements (
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      id       TEXT NOT NULL,
+      type     TEXT NOT NULL,
+      data     TEXT NOT NULL,
+      z        INTEGER NOT NULL,
+      PRIMARY KEY (board_id, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id           TEXT PRIMARY KEY,
+      board_id     TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      name         TEXT NOT NULL,
+      color        TEXT NOT NULL,
+      created_at   INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_elements_board ON elements(board_id, z);
+    CREATE INDEX IF NOT EXISTS idx_sessions_board ON sessions(board_id, last_seen_at);
+  `);
+  return db;
+}
+
+export function getDb(): DatabaseSync {
+  if (!globalThis.__murazoDb) {
+    globalThis.__murazoDb = openDatabase();
+  }
+  return globalThis.__murazoDb;
+}
+
+/* ------------------------------- boards ------------------------------- */
+
+export function listBoards(): BoardSummary[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT b.id, b.title, b.created_at, b.updated_at,
+              (SELECT COUNT(*) FROM elements e WHERE e.board_id = b.id) AS element_count
+       FROM boards b
+       ORDER BY b.updated_at DESC`
+    )
+    .all() as Row[];
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    title: String(r.title),
+    elementCount: Number(r.element_count ?? 0),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  }));
+}
+
+export function getBoard(id: string): BoardDetail | null {
+  const row = getDb()
+    .prepare("SELECT id, title, viewport, created_at, updated_at FROM boards WHERE id = ?")
+    .get(id) as Row | undefined;
+  if (!row) return null;
+
+  const elementRows = getDb()
+    .prepare("SELECT data FROM elements WHERE board_id = ? ORDER BY z ASC")
+    .all(id) as Row[];
+
+  let viewport = { x: 0, y: 0, scale: 1 };
+  try {
+    viewport = JSON.parse(String(row.viewport));
+  } catch {
+    /* valore corrotto: si riparte dal default */
+  }
+
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    viewport,
+    elements: elementRows.map((r) => JSON.parse(String(r.data)) as CanvasElement),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+export function createBoard(title = "Board senza titolo", id = nanoid()): BoardDetail {
+  const now = Date.now();
+  getDb()
+    .prepare("INSERT INTO boards (id, title, viewport, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+    .run(id, title, JSON.stringify({ x: 0, y: 0, scale: 1 }), now, now);
+
+  return {
+    id,
+    title,
+    viewport: { x: 0, y: 0, scale: 1 },
+    elements: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function boardExists(id: string): boolean {
+  const row = getDb().prepare("SELECT 1 AS ok FROM boards WHERE id = ?").get(id) as Row | undefined;
+  return Boolean(row);
+}
+
+export function saveBoard(
+  id: string,
+  payload: {
+    title?: string;
+    viewport?: { x: number; y: number; scale: number };
+    elements?: CanvasElement[];
+  }
+): BoardDetail | null {
+  const db = getDb();
+  if (!boardExists(id)) return null;
+
+  const now = Date.now();
+  db.exec("BEGIN");
+  try {
+    if (typeof payload.title === "string") {
+      db.prepare("UPDATE boards SET title = ? WHERE id = ?").run(payload.title, id);
+    }
+    if (payload.viewport) {
+      db.prepare("UPDATE boards SET viewport = ? WHERE id = ?").run(JSON.stringify(payload.viewport), id);
+    }
+    if (Array.isArray(payload.elements)) {
+      db.prepare("DELETE FROM elements WHERE board_id = ?").run(id);
+      const insert = db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)");
+      payload.elements.forEach((el, index) => {
+        insert.run(id, el.id, el.type, JSON.stringify(el), index);
+      });
+    }
+    db.prepare("UPDATE boards SET updated_at = ? WHERE id = ?").run(now, id);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+
+  return getBoard(id);
+}
+
+export function deleteBoard(id: string): boolean {
+  const result = getDb().prepare("DELETE FROM boards WHERE id = ?").run(id);
+  return Number(result.changes) > 0;
+}
+
+/* ------------------------------ sessions ------------------------------ */
+
+const SESSION_COLORS = ["#2563eb", "#16a34a", "#db2777", "#ea580c", "#7c3aed", "#0891b2"];
+
+export function createSession(boardId: string, name?: string): SessionInfo {
+  const db = getDb();
+  const id = nanoid();
+  const now = Date.now();
+  const color = SESSION_COLORS[Math.floor(Math.random() * SESSION_COLORS.length)];
+  const finalName = name?.trim() || `Ospite ${Math.floor(1000 + Math.random() * 9000)}`;
+
+  db.prepare(
+    "INSERT INTO sessions (id, board_id, name, color, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)"
+  ).run(id, boardId, finalName, color, now, now);
+
+  return { id, boardId, name: finalName, color, lastSeenAt: now };
+}
+
+export function touchSession(id: string): SessionInfo | null {
+  const db = getDb();
+  const now = Date.now();
+  const result = db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id = ?").run(now, id);
+  if (Number(result.changes) === 0) return null;
+
+  const row = db
+    .prepare("SELECT id, board_id, name, color, last_seen_at FROM sessions WHERE id = ?")
+    .get(id) as Row;
+  return {
+    id: String(row.id),
+    boardId: String(row.board_id),
+    name: String(row.name),
+    color: String(row.color),
+    lastSeenAt: Number(row.last_seen_at),
+  };
+}
+
+export function listActiveSessions(boardId: string, ttlMs = 60_000): SessionInfo[] {
+  const db = getDb();
+  const threshold = Date.now() - ttlMs;
+  db.prepare("DELETE FROM sessions WHERE board_id = ? AND last_seen_at < ?").run(boardId, threshold);
+
+  const rows = db
+    .prepare(
+      "SELECT id, board_id, name, color, last_seen_at FROM sessions WHERE board_id = ? ORDER BY created_at ASC"
+    )
+    .all(boardId) as Row[];
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    boardId: String(r.board_id),
+    name: String(r.name),
+    color: String(r.color),
+    lastSeenAt: Number(r.last_seen_at),
+  }));
+}
+
+export function deleteSession(id: string): boolean {
+  const result = getDb().prepare("DELETE FROM sessions WHERE id = ?").run(id);
+  return Number(result.changes) > 0;
+}

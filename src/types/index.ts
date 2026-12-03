@@ -1,0 +1,99 @@
+export type ElementType = "sticky" | "rect" | "ellipse" | "line" | "frame" | "image" | "text";
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface BaseElement {
+  id: string;
+  type: ElementType;
+  x: number;
+  y: number;
+  rotation?: number;
+  selected?: boolean;
+  locked?: boolean;
+}
+
+export interface StickyElement extends BaseElement {
+  type: "sticky";
+  width: number;
+  height: number;
+  text: string;
+  color: string;
+}
+
+export interface ShapeElement extends BaseElement {
+  type: "rect" | "ellipse";
+  width: number;
+  height: number;
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+  /** Emoticon o simbolo mostrato al centro della forma. */
+  emoji?: string;
+  /** Testo mostrato a lato della forma. */
+  label?: string;
+}
+
+export type LineStyle = "solid" | "dashed" | "dotted";
+
+export interface LineElement extends BaseElement {
+  type: "line";
+  points: number[]; // [x1,y1,x2,y2,...]
+  stroke: string;
+  strokeWidth: number;
+  style?: LineStyle;
+  pointerLength?: number;
+  pointerWidth?: number;
+  startId?: string;
+  endId?: string;
+  startAnchor?: "auto" | number;
+  endAnchor?: "auto" | number;
+  arrowStart?: boolean;
+  arrowEnd?: boolean;
+}
+
+export interface FrameElement extends BaseElement {
+  type: "frame";
+  width: number;
+  height: number;
+  title: string;
+  stroke: string;
+}
+
+export interface ImageElement extends BaseElement {
+  type: "image";
+  width: number;
+  height: number;
+  src: string;
+  alt?: string;
+}
+
+export interface TextElement extends BaseElement {
+  type: "text";
+  width: number;
+  height: number;
+  text: string;
+  fontSize: number;
+  fill: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  align?: "left" | "center" | "right";
+  lineHeight?: number;
+}
+
+export type CanvasElement =
+  | StickyElement
+  | ShapeElement
+  | LineElement
+  | FrameElement
+  | ImageElement
+  | TextElement;
+
+export interface BoardState {
+  elements: Record<string, CanvasElement>;
+  selectedIds: string[];
+  viewport: { x: number; y: number; scale: number };
+}
