@@ -1,36 +1,128 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Murazo
 
-## Getting Started
+Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, React, Konva e Zustand. Permette di creare board illimitate, disegnare forme, scrivere testo formattato, incollare immagini e organizzare il tutto in frame, con salvataggio automatico su un database SQLite locale.
 
-First, run the development server:
+## Funzionalità
+
+- **Board illimitate** con titolo modificabile, elenco delle board e salvataggio automatico (debounce di 700 ms).
+- **Pan e zoom** della tela con rotella del mouse.
+- **Post-it** colorati con testo modificabile.
+- **Forme**: rettangoli, ellissi e cerchi, con colore di riempimento/bordo, emoticon centrale e testo a lato.
+- **Testo formattato**: dimensione, grassetto, corsivo, sottolineato, colore e allineamento.
+- **Linee e connettori** con stile pieno/tratteggiato/punteggiato, frecce e aggancio alle forme.
+- **Frame** per raggruppare visivamente aree della board.
+- **Immagini**: upload, incolla dagli appunti (`Ctrl/Cmd + V`), copia negli appunti (`Ctrl/Cmd + C`), ridimensionamento e spostamento.
+- **Presenza**: elenco delle sessioni attive sulla board con avatar e heartbeat.
+- **Selezione multipla** con trasformazione, riordino dei livelli, eliminazione con `Delete`/`Backspace`.
+
+> Nota: la presenza è indicata tramite sessioni con heartbeat, ma la sincronizzazione delle modifiche in tempo reale tra utenti non è ancora implementata. Il salvataggio è per board e l'ultima scrittura vince.
+
+## Stack tecnico
+
+| Area | Tecnologia |
+| --- | --- |
+| Framework | Next.js 16.5 (App Router, Turbopack) |
+| UI | React 19, Tailwind CSS 4 |
+| Canvas | Konva 10 + react-konva 19 |
+| Stato | Zustand 5 |
+| Persistenza | SQLite tramite `node:sqlite` (`DatabaseSync`) |
+| Icone | lucide-react |
+| ID | nanoid |
+
+## Requisiti
+
+- **Node.js 24+** (consigliato). Il minimo è Node.js 22.5, necessario per `node:sqlite`.
+- **Yarn 1.22** tramite Corepack (`packageManager` è dichiarato in `package.json`).
+
+## Avvio in locale
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+corepack enable
+corepack yarn install
+corepack yarn dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Apri [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Script
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Comando | Descrizione |
+| --- | --- |
+| `corepack yarn dev` | Avvia il server di sviluppo |
+| `corepack yarn build` | Build di produzione |
+| `corepack yarn start` | Avvia la build di produzione |
+| `corepack yarn lint` | Esegue ESLint |
+| `npx tsc --noEmit` | Controllo dei tipi TypeScript |
 
-## Learn More
+## Configurazione
 
-To learn more about Next.js, take a look at the following resources:
+Variabili d'ambiente opzionali:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Variabile | Default | Descrizione |
+| --- | --- | --- |
+| `MURAZO_DB` | `data/murazo.db` | Percorso del database SQLite |
+| `MURAZO_UPLOADS_DIR` | `data/uploads` | Cartella in cui vengono salvate le immagini caricate |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+I file `.env*` sono ignorati da Git.
 
-## Deploy on Vercel
+## Persistenza
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- Il database SQLite usa la modalità WAL e contiene le tabelle `boards`, `elements` e `sessions`.
+- Gli elementi della board vengono salvati come JSON con un indice di profondità (`z`).
+- Le immagini vengono salvate su disco (max 20 MB) e servite da `/api/uploads/[id]`; nella board viene memorizzato solo l'URL.
+- La cartella `data/` (database e upload) è esclusa dal repository.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## API
+
+| Metodo | Endpoint | Descrizione |
+| --- | --- | --- |
+| `GET` | `/api/boards` | Elenco delle board |
+| `POST` | `/api/boards` | Crea una board |
+| `GET` | `/api/boards/[id]` | Dettaglio board con elementi e viewport |
+| `PUT` | `/api/boards/[id]` | Salva titolo, viewport ed elementi |
+| `DELETE` | `/api/boards/[id]` | Elimina una board |
+| `GET` | `/api/boards/[id]/sessions` | Sessioni attive sulla board |
+| `POST` | `/api/boards/[id]/sessions` | Crea una sessione |
+| `PATCH` | `/api/sessions/[id]` | Heartbeat della sessione |
+| `DELETE` | `/api/sessions/[id]` | Chiude la sessione |
+| `POST` | `/api/uploads` | Carica un'immagine |
+| `GET` | `/api/uploads/[id]` | Serve un'immagine caricata |
+
+## Struttura del progetto
+
+```text
+src/
+  app/
+    page.tsx                 # Home con elenco e creazione board
+    board/[id]/              # Vista board e logica di autosave/presence
+    api/                     # Route handler delle API
+    layout.tsx
+    globals.css
+  components/
+    canvas/CanvasBoard.tsx   # Stage Konva, strumenti, rendering elementi
+    ui/Toolbar.tsx           # Selezione strumenti
+    ui/PropertiesPanel.tsx   # Proprietà dell'elemento selezionato
+    ui/BoardHeader.tsx       # Titolo, stato salvataggio, sessioni
+  lib/
+    db.ts                    # SQLite, board, elementi e sessioni
+    uploads.ts               # Storage delle immagini
+    boards-client.ts         # Client API delle board
+    images-client.ts         # Appunti e upload immagini
+  store/useBoardStore.ts     # Stato Zustand della board
+  types/                     # Tipi degli elementi e delle API
+data/                        # SQLite e upload (ignorata da Git)
+logo/logo.jpg                # Logo sorgente
+public/logo.png              # Logo usato dall'app
+```
+
+## Aggiungere un nuovo tipo di elemento
+
+1. Aggiungi il tipo in `src/types/index.ts` e includilo nell'unione `CanvasElement`.
+2. Aggiungi lo stato e le azioni necessarie in `src/store/useBoardStore.ts`.
+3. Aggiungi il rendering in `src/components/canvas/CanvasBoard.tsx`.
+4. Aggiungi lo strumento in `src/components/ui/Toolbar.tsx`.
+5. Aggiungi i controlli in `src/components/ui/PropertiesPanel.tsx`.
+
+## Licenza
+
+[MIT](./LICENSE)
