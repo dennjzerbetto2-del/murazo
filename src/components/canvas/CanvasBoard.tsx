@@ -1,9 +1,10 @@
 "use client";
 
 import { Fragment, useRef, useState, useEffect, useCallback } from "react";
-import { Stage, Layer, Rect, Ellipse, Line, Group, Text, Transformer, Image as KonvaImage } from "react-konva";
+import { Stage, Layer, Rect, Ellipse, Circle, Line, Group, Text, Transformer, Image as KonvaImage } from "react-konva";
 import { useBoardStore } from "@/store/useBoardStore";
 import { copyImagesToClipboard, readImageDimensions, uploadImageFile } from "@/lib/images-client";
+import { borderPoint, lineEndpoints, shapeCenter } from "@/lib/line-geometry";
 import type { CanvasElement, StickyElement, ShapeElement, LineElement, FrameElement, ImageElement, TextElement, LineStyle } from "@/types";
 
 /** Tratto Konva in base allo stile scelto. */
@@ -19,52 +20,16 @@ function isBox(el: CanvasElement): el is StickyElement | ShapeElement | FrameEle
   return el.type !== "line";
 }
 
-function shapeCenter(el: CanvasElement): Pt {
-  if (el.type === "line") {
-    return { x: (el.points[0] + el.points[2]) / 2, y: (el.points[1] + el.points[3]) / 2 };
-  }
-  return { x: el.x + el.width / 2, y: el.y + el.height / 2 };
-}
-
-/** Punto sul bordo della forma lungo la direzione verso `toward`. */
-function borderPoint(el: CanvasElement, toward: Pt): Pt {
-  if (el.type === "line") return { x: el.points[2], y: el.points[3] };
-  const c = shapeCenter(el);
-  const dx = toward.x - c.x;
-  const dy = toward.y - c.y;
-  if (dx === 0 && dy === 0) return c;
-
-  if (el.type === "ellipse") {
-    const a = el.width / 2;
-    const b = el.height / 2;
-    const t = 1 / Math.sqrt((dx * dx) / (a * a) + (dy * dy) / (b * b));
-    return { x: c.x + dx * t, y: c.y + dy * t };
-  }
-
-  const hw = el.width / 2;
-  const hh = el.height / 2;
-  const tx = dx !== 0 ? hw / Math.abs(dx) : Infinity;
-  const ty = dy !== 0 ? hh / Math.abs(dy) : Infinity;
-  const t = Math.min(tx, ty);
-  return { x: c.x + dx * t, y: c.y + dy * t };
-}
-
-/** Endpoint effettivi di una linea (derivati dalle forme collegate). */
-function lineEndpoints(l: LineElement, elements: Record<string, CanvasElement>): { p0: Pt; p1: Pt } {
-  let p0: Pt = { x: l.points[0], y: l.points[1] };
-  let p1: Pt = { x: l.points[2], y: l.points[3] };
-  const s = l.startId ? elements[l.startId] : undefined;
-  const e = l.endId ? elements[l.endId] : undefined;
-
-  if (s && e) {
-    p0 = borderPoint(s, shapeCenter(e));
-    p1 = borderPoint(e, shapeCenter(s));
-  } else if (s) {
-    p0 = borderPoint(s, p1);
-  } else if (e) {
-    p1 = borderPoint(e, p0);
-  }
-  return { p0, p1 };
+/** Con `ctrl` attivo aggancia l'angolo ai multipli di 45°. */
+function snapAngleTo(start: Pt, pos: Pt, ctrl: boolean): Pt {
+  if (!ctrl) return pos;
+  const dx = pos.x - start.x;
+  const dy = pos.y - start.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return pos;
+  const step = Math.PI / 4;
+  const ang = Math.round(Math.atan2(dy, dx) / step) * step;
+  return { x: start.x + Math.cos(ang) * len, y: start.y + Math.sin(ang) * len };
 }
 
 function distanceToShape(el: CanvasElement, p: Pt): number {
@@ -290,6 +255,82 @@ function ShapeNode({
         />
       )}
     </Fragment>
+  );
+}
+
+function LineHandles({
+  line,
+  elements,
+  scale,
+  onUpdate,
+}: {
+  line: LineElement;
+  elements: Record<string, CanvasElement>;
+  scale: number;
+  onUpdate: (id: string, updates: Partial<CanvasElement>) => void;
+}) {
+  const base = useRef<{ p0: Pt; p1: Pt } | null>(null);
+  const { p0, p1 } = lineEndpoints(line, elements);
+
+  /** Al primo movimento sgancia la linea dalle forme collegate. */
+  const handleDragStart = () => {
+    base.current = { p0, p1 };
+    onUpdate(line.id, {
+      points: [p0.x, p0.y, p1.x, p1.y],
+      startId: undefined,
+      endId: undefined,
+      startAnchor: undefined,
+      endAnchor: undefined,
+    });
+  };
+
+  /** Sposta un estremo mantenendo fermo l'altro: cambiano lunghezza e angolo. */
+  const handleDragMove = (which: 0 | 1, pos: Pt, ctrl: boolean) => {
+    const b = base.current;
+    if (!b) return;
+    const fixed = which === 0 ? b.p1 : b.p0;
+    const moved = snapAngleTo(fixed, pos, ctrl);
+    const startPt = which === 0 ? moved : b.p0;
+    const endPt = which === 0 ? b.p1 : moved;
+    onUpdate(line.id, { points: [startPt.x, startPt.y, endPt.x, endPt.y] });
+  };
+
+  return (
+    <>
+      {[
+        { which: 0 as const, point: p0 },
+        { which: 1 as const, point: p1 },
+      ].map(({ which, point }) => (
+        <Circle
+          key={`line-handle-${line.id}-${which}`}
+          x={point.x}
+          y={point.y}
+          radius={7 / scale}
+          fill="#ffffff"
+          stroke="#0f172a"
+          strokeWidth={2 / scale}
+          draggable
+          onClick={(e) => {
+            e.cancelBubble = true;
+          }}
+          onDragStart={(e) => {
+            e.cancelBubble = true;
+            handleDragStart();
+          }}
+          onDragMove={(e) => {
+            const node = e.target;
+            handleDragMove(
+              which,
+              { x: node.x(), y: node.y() },
+              !!(e.evt?.ctrlKey || e.evt?.metaKey)
+            );
+          }}
+          onDragEnd={() => {
+            base.current = null;
+          }}
+        />
+      ))}
+    </>
   );
 }
 
@@ -581,16 +622,7 @@ export default function CanvasBoard() {
   };
 
   /** Con Ctrl (o Cmd) attivo aggancia l'angolo ai multipli di 45°. */
-  const snapAngle = (start: Pt, pos: Pt): Pt => {
-    if (!ctrlRef.current) return pos;
-    const dx = pos.x - start.x;
-    const dy = pos.y - start.y;
-    const len = Math.hypot(dx, dy);
-    if (len < 1) return pos;
-    const step = Math.PI / 4;
-    const ang = Math.round(Math.atan2(dy, dx) / step) * step;
-    return { x: start.x + Math.cos(ang) * len, y: start.y + Math.sin(ang) * len };
-  };
+  const snapAngle = (start: Pt, pos: Pt, ctrl = ctrlRef.current): Pt => snapAngleTo(start, pos, ctrl);
 
   const handleMouseDown = (e: any) => {
     ctrlRef.current = !!(e?.evt?.ctrlKey || e?.evt?.metaKey);
@@ -652,6 +684,8 @@ export default function CanvasBoard() {
   };
 
   const elementList = order.map((id) => elements[id]).filter(Boolean) as CanvasElement[];
+  const selectedEl = selectedIds.length === 1 ? elements[selectedIds[0]] : undefined;
+  const selectedLine = selectedEl?.type === "line" ? (selectedEl as LineElement) : undefined;
   const editingEl = editingId ? elements[editingId] : undefined;
   const editingTextEl = editingEl?.type === "text" ? editingEl : undefined;
   const editingSticky = editingEl?.type === "sticky";
@@ -928,6 +962,10 @@ export default function CanvasBoard() {
 
             return null;
           })}
+
+          {selectedLine && tool === "select" && !editingId && (
+            <LineHandles line={selectedLine} elements={elements} scale={viewport.scale} onUpdate={updateElement} />
+          )}
 
           <Transformer
             ref={transformerRef}

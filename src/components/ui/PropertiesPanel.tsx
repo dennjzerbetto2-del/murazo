@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useBoardStore } from "@/store/useBoardStore";
 import { copyImagesToClipboard } from "@/lib/images-client";
+import { lineAngleDeg, lineEndpoints, lineLength } from "@/lib/line-geometry";
 import type {
   StickyElement,
   ShapeElement,
@@ -323,9 +324,72 @@ export default function PropertiesPanel() {
   if (el.type === "line") {
     const l = el as LineElement;
     const lineColors = ["#1f2937", "#3b82f6", "#10b981", "#f97316", "#ec4899", "#a855f7"];
+    const { p0, p1 } = lineEndpoints(l, elements);
+    const length = lineLength(p0, p1);
+    const angle = ((lineAngleDeg(p0, p1) % 360) + 360) % 360;
+
+    /** Ricalcola gli estremi a partire da lunghezza e angolo, sganciando le forme collegate. */
+    const applyGeometry = (nextLength: number, nextAngleDeg: number) => {
+      const rad = (nextAngleDeg * Math.PI) / 180;
+      const end = {
+        x: p0.x + Math.cos(rad) * nextLength,
+        y: p0.y + Math.sin(rad) * nextLength,
+      };
+      updateElement(l.id, {
+        points: [p0.x, p0.y, end.x, end.y],
+        startId: undefined,
+        endId: undefined,
+        startAnchor: undefined,
+        endAnchor: undefined,
+      });
+    };
+
     return (
       <div className="absolute top-4 right-4 z-50 bg-white rounded-xl shadow-lg border border-neutral-200 p-3 flex flex-col gap-2 w-56">
         <div className="text-sm font-medium text-neutral-700">Linea</div>
+        <div className="text-xs text-neutral-500">Dimensione e angolo</div>
+        <div className="flex gap-1">
+          <label className="flex-1 flex flex-col gap-0.5">
+            <span className="text-[10px] text-neutral-400">Lunghezza (px)</span>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={Math.round(length)}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                if (Number.isFinite(value) && value >= 1) applyGeometry(value, angle);
+              }}
+              className="w-full px-2 py-1 text-xs border border-neutral-200 rounded-lg outline-none focus:ring-2 focus:ring-neutral-900/10"
+            />
+          </label>
+          <label className="flex-1 flex flex-col gap-0.5">
+            <span className="text-[10px] text-neutral-400">Angolo (°)</span>
+            <input
+              type="number"
+              step={1}
+              value={Math.round(angle)}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                if (Number.isFinite(value)) applyGeometry(length, value);
+              }}
+              className="w-full px-2 py-1 text-xs border border-neutral-200 rounded-lg outline-none focus:ring-2 focus:ring-neutral-900/10"
+            />
+          </label>
+        </div>
+        <div className="text-xs text-neutral-500 mt-1">Spessore</div>
+        <div className="flex items-center gap-2">
+          <input
+            type="range"
+            min={1}
+            max={12}
+            step={1}
+            value={l.strokeWidth}
+            onChange={(e) => updateElement(l.id, { strokeWidth: Number(e.target.value) })}
+            className="flex-1 accent-neutral-900"
+          />
+          <span className="w-8 text-right text-xs text-neutral-600">{l.strokeWidth} px</span>
+        </div>
         <div className="text-xs text-neutral-500">Colore</div>
         <div className="flex flex-wrap gap-1.5">
           {lineColors.map((c) => (
@@ -370,6 +434,9 @@ export default function PropertiesPanel() {
           <button type="button" onClick={() => updateElement(l.id, { arrowStart: !l.arrowStart })} className={`flex-1 px-2 py-1 text-xs rounded-lg border cursor-pointer ${l.arrowStart ? "border-neutral-900 bg-neutral-900 text-white" : "border-neutral-200 text-neutral-700"} hover:opacity-90`}>Inizio</button>
           <button type="button" onClick={() => updateElement(l.id, { arrowEnd: l.arrowEnd === false ? true : !l.arrowEnd })} className={`flex-1 px-2 py-1 text-xs rounded-lg border cursor-pointer ${l.arrowEnd !== false ? "border-neutral-900 bg-neutral-900 text-white" : "border-neutral-200 text-neutral-700"} hover:opacity-90`}>Fine</button>
         </div>
+        <p className="text-[10px] leading-tight text-neutral-400">
+          Trascina gli estremi sulla board per cambiare lunghezza e angolo (Ctrl per 45°).
+        </p>
         <div className="text-xs text-neutral-500 mt-1">Livello</div>
         <div className="flex gap-1">
           <button type="button" onClick={() => bringToFront(l.id)} className="flex-1 px-2 py-1 text-xs rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center gap-1 text-neutral-700"><ArrowUpToLine size={14} /> Primo piano</button>
