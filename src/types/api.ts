@@ -13,6 +13,8 @@ export interface BoardDetail {
   title: string;
   viewport: { x: number; y: number; scale: number };
   elements: CanvasElement[];
+  /** Ultimo `seq` dell'op log al momento della lettura. */
+  rev: number;
   createdAt: number;
   updatedAt: number;
 }

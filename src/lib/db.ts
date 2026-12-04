@@ -4,6 +4,7 @@ import path from "node:path";
 import { nanoid } from "nanoid";
 import type { CanvasElement } from "@/types";
 import type { BoardDetail, BoardSummary, SessionInfo } from "@/types/api";
+import type { BoardEvent, BoardOp } from "@/types/sync";
 
 const DB_PATH = process.env.MURAZO_DB ?? path.join(process.cwd(), "data", "murazo.db");
 
@@ -14,11 +15,7 @@ declare global {
   var __murazoDb: DatabaseSync | undefined;
 }
 
-function openDatabase(): DatabaseSync {
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-  const db = new DatabaseSync(DB_PATH);
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA foreign_keys = ON");
+function ensureSchema(db: DatabaseSync) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS boards (
       id         TEXT PRIMARY KEY,
@@ -46,15 +43,47 @@ function openDatabase(): DatabaseSync {
       last_seen_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS board_ops (
+      seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+      board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      client_id  TEXT NOT NULL,
+      op         TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS element_tombstones (
+      board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      id         TEXT NOT NULL,
+      deleted_at INTEGER NOT NULL,
+      PRIMARY KEY (board_id, id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_elements_board ON elements(board_id, z);
     CREATE INDEX IF NOT EXISTS idx_sessions_board ON sessions(board_id, last_seen_at);
+    CREATE INDEX IF NOT EXISTS idx_board_ops_board ON board_ops(board_id, seq);
   `);
+}
+
+function openDatabase(): DatabaseSync {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  const db = new DatabaseSync(DB_PATH);
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA foreign_keys = ON");
+  ensureSchema(db);
   return db;
 }
+
+// dopo un hot reload il modulo viene rivalutato ma la connessione resta in
+// globalThis: questo flag forza una nuova verifica dello schema.
+let schemaEnsured = false;
 
 export function getDb(): DatabaseSync {
   if (!globalThis.__murazoDb) {
     globalThis.__murazoDb = openDatabase();
+    schemaEnsured = true;
+  } else if (!schemaEnsured) {
+    ensureSchema(globalThis.__murazoDb);
+    schemaEnsured = true;
   }
   return globalThis.__murazoDb;
 }
@@ -86,6 +115,10 @@ export function getBoard(id: string): BoardDetail | null {
     .get(id) as Row | undefined;
   if (!row) return null;
 
+  // `rev` va letto prima degli elementi: se un'operazione arriva nel mezzo,
+  // gli elementi la includono già e il replay da `rev` è idempotente.
+  const rev = getBoardRev(String(row.id));
+
   const elementRows = getDb()
     .prepare("SELECT data FROM elements WHERE board_id = ? ORDER BY z ASC")
     .all(id) as Row[];
@@ -102,9 +135,18 @@ export function getBoard(id: string): BoardDetail | null {
     title: String(row.title),
     viewport,
     elements: elementRows.map((r) => JSON.parse(String(r.data)) as CanvasElement),
+    rev,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
+}
+
+/** Ultimo `seq` dell'op log per la board (0 se non ci sono operazioni). */
+export function getBoardRev(id: string): number {
+  const row = getDb()
+    .prepare("SELECT COALESCE(MAX(seq), 0) AS rev FROM board_ops WHERE board_id = ?")
+    .get(id) as Row | undefined;
+  return Number(row?.rev ?? 0);
 }
 
 export function createBoard(title = "Board senza titolo", id = nanoid()): BoardDetail {
@@ -118,6 +160,7 @@ export function createBoard(title = "Board senza titolo", id = nanoid()): BoardD
     title,
     viewport: { x: 0, y: 0, scale: 1 },
     elements: [],
+    rev: 0,
     createdAt: now,
     updatedAt: now,
   };
@@ -150,6 +193,7 @@ export function saveBoard(
     }
     if (Array.isArray(payload.elements)) {
       db.prepare("DELETE FROM elements WHERE board_id = ?").run(id);
+      db.prepare("DELETE FROM element_tombstones WHERE board_id = ?").run(id);
       const insert = db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)");
       payload.elements.forEach((el, index) => {
         insert.run(id, el.id, el.type, JSON.stringify(el), index);
@@ -168,6 +212,148 @@ export function saveBoard(
 export function deleteBoard(id: string): boolean {
   const result = getDb().prepare("DELETE FROM boards WHERE id = ?").run(id);
   return Number(result.changes) > 0;
+}
+
+/* ------------------------------ op log ------------------------------- */
+
+/** Applica una singola operazione alla tabella `elements` (dentro una transazione). */
+function applyOpToDb(db: DatabaseSync, boardId: string, op: BoardOp): boolean {
+  switch (op.kind) {
+    case "upsert": {
+      const el = op.element;
+      // un id cancellato non può essere resuscitato da un upsert in ritardo
+      const tombstone = db
+        .prepare("SELECT 1 AS ok FROM element_tombstones WHERE board_id = ? AND id = ?")
+        .get(boardId, el.id);
+      if (tombstone) return true;
+
+      const existing = db
+        .prepare("SELECT 1 AS ok FROM elements WHERE board_id = ? AND id = ?")
+        .get(boardId, el.id);
+      if (existing) {
+        db.prepare("UPDATE elements SET type = ?, data = ? WHERE board_id = ? AND id = ?").run(
+          el.type,
+          JSON.stringify(el),
+          boardId,
+          el.id
+        );
+      } else {
+        const row = db
+          .prepare("SELECT COALESCE(MAX(z), -1) + 1 AS next FROM elements WHERE board_id = ?")
+          .get(boardId) as Row;
+        db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)").run(
+          boardId,
+          el.id,
+          el.type,
+          JSON.stringify(el),
+          Number(row.next ?? 0)
+        );
+      }
+      return false;
+    }
+    case "delete":
+      db.prepare("DELETE FROM elements WHERE board_id = ? AND id = ?").run(boardId, op.id);
+      db.prepare(
+        "INSERT OR REPLACE INTO element_tombstones (board_id, id, deleted_at) VALUES (?, ?, ?)"
+      ).run(boardId, op.id, Date.now());
+      // scollega le linee che puntavano all'elemento rimosso: i client fanno
+      // la stessa pulizia applicando l'evento di delete, quindi restano allineati
+      {
+        const lines = db
+          .prepare("SELECT id, data FROM elements WHERE board_id = ? AND type = 'line'")
+          .all(boardId) as Row[];
+        const update = db.prepare("UPDATE elements SET data = ? WHERE board_id = ? AND id = ?");
+        for (const row of lines) {
+          try {
+            const line = JSON.parse(String(row.data)) as {
+              startId?: string;
+              endId?: string;
+              startAnchor?: unknown;
+              endAnchor?: unknown;
+            };
+            if (line.startId === op.id || line.endId === op.id) {
+              line.startId = undefined;
+              line.endId = undefined;
+              line.startAnchor = undefined;
+              line.endAnchor = undefined;
+              update.run(JSON.stringify(line), boardId, String(row.id));
+            }
+          } catch {
+            /* linea corrotta: si ignora */
+          }
+        }
+      }
+      break;
+    case "order": {
+      const update = db.prepare("UPDATE elements SET z = ? WHERE board_id = ? AND id = ?");
+      op.order.forEach((id, index) => update.run(index, boardId, id));
+      break;
+    }
+    case "title":
+      db.prepare("UPDATE boards SET title = ? WHERE id = ?").run(op.title, boardId);
+      break;
+  }
+  return false;
+}
+
+/**
+ * Registra un batch di operazioni nell'op log e le applica agli elementi.
+ * Restituisce gli eventi con il `seq` assegnato, da pubblicare via SSE.
+ */
+export function applyBoardOps(boardId: string, clientId: string, ops: BoardOp[]): BoardEvent[] | null {
+  const db = getDb();
+  if (!boardExists(boardId)) return null;
+
+  const now = Date.now();
+  const events: BoardEvent[] = [];
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const insert = db.prepare(
+      "INSERT INTO board_ops (board_id, client_id, op, created_at) VALUES (?, ?, ?, ?)"
+    );
+    for (const op of ops) {
+      const ignored = applyOpToDb(db, boardId, op);
+      // se l'upsert riguarda un id cancellato, il server lo rispedisce come
+      // delete: anche il client che l'ha inviato deve rimuoverlo dallo stato
+      const effectiveOp: BoardOp =
+        ignored && op.kind === "upsert" ? { kind: "delete", id: op.element.id } : op;
+      const effectiveClientId = ignored ? "__server__" : clientId;
+      const result = insert.run(boardId, effectiveClientId, JSON.stringify(effectiveOp), now);
+      events.push({
+        seq: Number(result.lastInsertRowid),
+        clientId: effectiveClientId,
+        op: effectiveOp,
+      });
+    }
+    db.prepare("UPDATE boards SET updated_at = ? WHERE id = ?").run(now, boardId);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+
+  return events;
+}
+
+/** Operazioni successive a `since`, in ordine di `seq`. */
+export function listBoardOps(boardId: string, since: number): BoardEvent[] {
+  const rows = getDb()
+    .prepare("SELECT seq, client_id, op FROM board_ops WHERE board_id = ? AND seq > ? ORDER BY seq ASC")
+    .all(boardId, since) as Row[];
+
+  const events: BoardEvent[] = [];
+  for (const row of rows) {
+    try {
+      events.push({
+        seq: Number(row.seq),
+        clientId: String(row.client_id),
+        op: JSON.parse(String(row.op)) as BoardOp,
+      });
+    } catch {
+      /* operazione corrotta: si ignora */
+    }
+  }
+  return events;
 }
 
 /* ------------------------------ sessions ------------------------------ */

@@ -1,11 +1,12 @@
 # Murazo
 
-Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, React, Konva e Zustand. Permette di creare board illimitate, disegnare forme, scrivere testo formattato, incollare immagini e organizzare il tutto in frame, con salvataggio automatico su un database SQLite locale.
+Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, React, Konva e Zustand. Permette di creare board illimitate, disegnare forme, scrivere testo formattato, incollare immagini e organizzare il tutto in frame, con salvataggio automatico su un database SQLite locale e sincronizzazione in tempo reale tra utenti.
 
 ## Funzionalità
 
-- **Board illimitate** con titolo modificabile, elenco delle board e salvataggio automatico (debounce di 700 ms).
-- **Pan e zoom** della tela con rotella del mouse.
+- **Board illimitate** con titolo modificabile, elenco delle board e salvataggio automatico incrementale.
+- **Sincronizzazione in tempo reale** tra utenti sulla stessa board tramite op log e streaming SSE, con ripresa automatica dopo una disconnessione.
+- **Pan e zoom** della tela con rotella del mouse, indipendenti per ogni utente.
 - **Post-it** colorati con testo modificabile.
 - **Forme**: rettangoli, ellissi e cerchi, con colore di riempimento/bordo, emoticon centrale e testo a lato.
 - **Testo formattato**: dimensione, grassetto, corsivo, sottolineato, colore e allineamento.
@@ -15,7 +16,7 @@ Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, R
 - **Presenza**: elenco delle sessioni attive sulla board con avatar e heartbeat.
 - **Selezione multipla** con trasformazione, riordino dei livelli, eliminazione con `Delete`/`Backspace`.
 
-> Nota: la presenza è indicata tramite sessioni con heartbeat, ma la sincronizzazione delle modifiche in tempo reale tra utenti non è ancora implementata. Il salvataggio è per board e l'ultima scrittura vince.
+> Nota: gli elementi, l'ordine e il titolo sono sincronizzati in tempo reale; le modifiche concorrenti sullo stesso elemento sono risolte con last-write-wins. La viewport (pan/zoom) resta locale a ogni utente. La presenza è indicata tramite sessioni con heartbeat; i cursori live non sono ancora implementati.
 
 ## Stack tecnico
 
@@ -26,6 +27,7 @@ Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, R
 | Canvas | Konva 10 + react-konva 19 |
 | Stato | Zustand 5 |
 | Persistenza | SQLite tramite `node:sqlite` (`DatabaseSync`) |
+| Sincronizzazione | Op log incrementale + SSE (`EventSource`) |
 | Icone | lucide-react |
 | ID | nanoid |
 
@@ -67,10 +69,21 @@ I file `.env*` sono ignorati da Git.
 
 ## Persistenza
 
-- Il database SQLite usa la modalità WAL e contiene le tabelle `boards`, `elements` e `sessions`.
+- Il database SQLite usa la modalità WAL e contiene le tabelle `boards`, `elements`, `sessions`, `board_ops` e `element_tombstones`.
 - Gli elementi della board vengono salvati come JSON con un indice di profondità (`z`).
+- Le modifiche passano da un op log incrementale (`board_ops`): ogni operazione riceve un `seq` monotono, viene applicata a `elements` in transazione e diffusa agli altri client via SSE.
+- Le cancellazioni vengono registrate in `element_tombstones`, così un upsert arrivato in ritardo non può far ricomparire un elemento eliminato.
 - Le immagini vengono salvate su disco (max 20 MB) e servite da `/api/uploads/[id]`; nella board viene memorizzato solo l'URL.
 - La cartella `data/` (database e upload) è esclusa dal repository.
+
+## Sincronizzazione
+
+- Il client confronta lo stato Zustand prima/dopo ogni modifica e invia solo le operazioni necessarie (upsert, delete, ordine, titolo), con batching ogni ~80 ms.
+- Il server assegna un `seq` a ogni operazione e la trasmette agli altri client tramite `GET /api/boards/[id]/events` (SSE).
+- In caso di riconnessione il client riprende dall'ultimo evento ricevuto (`Last-Event-ID`); il server replica le operazioni perse leggendole da `board_ops`.
+- In caso di errore di rete le operazioni restano in coda e vengono ritentate; alla chiusura della pagina viene tentato un invio `keepalive`.
+- I conflitti sono risolti per elemento con last-write-wins; l'eliminazione di una forma scollega le linee collegate anche lato server.
+- Il fan-out SSE è in memoria: l'architettura presuppone una singola istanza Node. L'op log non viene ancora compattato.
 
 ## API
 
@@ -78,9 +91,11 @@ I file `.env*` sono ignorati da Git.
 | --- | --- | --- |
 | `GET` | `/api/boards` | Elenco delle board |
 | `POST` | `/api/boards` | Crea una board |
-| `GET` | `/api/boards/[id]` | Dettaglio board con elementi e viewport |
-| `PUT` | `/api/boards/[id]` | Salva titolo, viewport ed elementi |
+| `GET` | `/api/boards/[id]` | Dettaglio board con elementi, viewport e `rev` |
+| `PUT` | `/api/boards/[id]` | Salvataggio legacy dell'intera board (non usato dalla UI) |
 | `DELETE` | `/api/boards/[id]` | Elimina una board |
+| `POST` | `/api/boards/[id]/ops` | Invia un batch di operazioni incrementali |
+| `GET` | `/api/boards/[id]/events` | Stream SSE delle operazioni (`?since=` o `Last-Event-ID`) |
 | `GET` | `/api/boards/[id]/sessions` | Sessioni attive sulla board |
 | `POST` | `/api/boards/[id]/sessions` | Crea una sessione |
 | `PATCH` | `/api/sessions/[id]` | Heartbeat della sessione |
@@ -94,7 +109,7 @@ I file `.env*` sono ignorati da Git.
 src/
   app/
     page.tsx                 # Home con elenco e creazione board
-    board/[id]/              # Vista board e logica di autosave/presence
+    board/[id]/              # Vista board, sincronizzazione e presence
     api/                     # Route handler delle API
     layout.tsx
     globals.css
@@ -104,12 +119,15 @@ src/
     ui/PropertiesPanel.tsx   # Proprietà dell'elemento selezionato
     ui/BoardHeader.tsx       # Titolo, stato salvataggio, sessioni
   lib/
-    db.ts                    # SQLite, board, elementi e sessioni
+    db.ts                    # SQLite, board, elementi, sessioni e op log
+    board-sync.ts            # Diff dello store, coda op, SSE client
+    board-events.ts          # Fan-out SSE in memoria
+    line-geometry.ts         # Geometria condivisa di forme e linee
     uploads.ts               # Storage delle immagini
     boards-client.ts         # Client API delle board
     images-client.ts         # Appunti e upload immagini
   store/useBoardStore.ts     # Stato Zustand della board
-  types/                     # Tipi degli elementi e delle API
+  types/                     # Tipi degli elementi, delle API e della sync
 data/                        # SQLite e upload (ignorata da Git)
 logo/logo.jpg                # Logo sorgente
 public/logo.png              # Logo usato dall'app

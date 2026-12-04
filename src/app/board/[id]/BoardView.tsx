@@ -13,16 +13,13 @@ import {
   fetchSessions,
   heartbeatSession,
   leaveSession,
-  saveBoard,
-  saveBoardKeepalive,
 } from "@/lib/boards-client";
-import type { CanvasElement } from "@/types";
+import { startBoardSync } from "@/lib/board-sync";
 import type { SessionInfo } from "@/types/api";
 
 const NAME_KEY = "murazo:session-name";
 const HEARTBEAT_MS = 20_000;
 const SESSIONS_POLL_MS = 10_000;
-const AUTOSAVE_MS = 700;
 
 function readLocalName(): string | undefined {
   try {
@@ -40,9 +37,36 @@ function writeLocalName(name: string) {
   }
 }
 
-function currentElements(): CanvasElement[] {
-  const { elements, order } = useBoardStore.getState();
-  return order.map((id) => elements[id]).filter(Boolean);
+type Viewport = { x: number; y: number; scale: number };
+
+function viewportKey(boardId: string): string {
+  return `murazo:viewport:${boardId}`;
+}
+
+/** La viewport è locale: ogni utente mantiene pan e zoom indipendenti. */
+function readLocalViewport(boardId: string): Viewport | undefined {
+  try {
+    const raw = localStorage.getItem(viewportKey(boardId));
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Partial<Record<keyof Viewport, unknown>>;
+    const x = Number(parsed.x);
+    const y = Number(parsed.y);
+    const scale = Number(parsed.scale);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(scale) || scale <= 0) {
+      return undefined;
+    }
+    return { x, y, scale };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeLocalViewport(boardId: string, viewport: Viewport) {
+  try {
+    localStorage.setItem(viewportKey(boardId), JSON.stringify(viewport));
+  } catch {
+    /* storage non disponibile: nessun problema */
+  }
 }
 
 export default function BoardView({ boardId }: { boardId: string | null }) {
@@ -51,9 +75,11 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   const removeElement = useBoardStore((s) => s.removeElement);
 
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [loadedBoardId, setLoadedBoardId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const boardRevRef = useRef(0);
 
   /* ----------------------------- caricamento ----------------------------- */
 
@@ -61,6 +87,8 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
     if (!boardId) return;
     let cancelled = false;
     setStatus("loading");
+    setLoadedBoardId(null);
+    boardRevRef.current = 0;
 
     (async () => {
       try {
@@ -71,9 +99,11 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
         hydrateBoard({
           id: board.id,
           title: board.title,
-          viewport: board.viewport,
+          viewport: readLocalViewport(boardId) ?? board.viewport,
           elements: board.elements,
         });
+        boardRevRef.current = board.rev;
+        setLoadedBoardId(boardId);
         setStatus("ready");
       } catch {
         if (!cancelled) setStatus("error");
@@ -85,80 +115,34 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
     };
   }, [boardId, hydrateBoard]);
 
-  /* ------------------------------ autosave ------------------------------- */
+  /* -------------------------- sincronizzazione --------------------------- */
 
   useEffect(() => {
-    if (status !== "ready" || !boardId) return;
+    if (!boardId || loadedBoardId !== boardId) return;
+    return startBoardSync(boardId, boardRevRef.current);
+  }, [boardId, loadedBoardId]);
 
+  /* ------------------------------ viewport ------------------------------- */
+
+  useEffect(() => {
+    if (!boardId) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let inFlight = false;
-    let dirty = false;
-
-    const push = async () => {
-      if (inFlight) {
-        dirty = true;
-        return;
-      }
-      inFlight = true;
-      dirty = false;
-
-      const state = useBoardStore.getState();
-      state.setSaveStatus("saving");
-      try {
-        const updatedAt = await saveBoard(boardId, {
-          title: state.boardTitle,
-          viewport: state.viewport,
-          elements: currentElements(),
-        });
-        useBoardStore.getState().markSaved(updatedAt);
-      } catch {
-        useBoardStore.getState().setSaveStatus("error");
-      } finally {
-        inFlight = false;
-        if (dirty) {
-          dirty = false;
-          void push();
-        }
-      }
-    };
-
     const unsubscribe = useBoardStore.subscribe((state, prev) => {
-      const changed =
-        state.elements !== prev.elements ||
-        state.order !== prev.order ||
-        state.viewport !== prev.viewport ||
-        state.boardTitle !== prev.boardTitle;
-      if (!changed) return;
-
-      useBoardStore.getState().setSaveStatus("saving");
+      if (state.viewport === prev.viewport) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
-        void push();
-      }, AUTOSAVE_MS);
+        writeLocalViewport(boardId, useBoardStore.getState().viewport);
+      }, 200);
     });
-
-    // salvataggio immediato quando la pagina viene chiusa o si cambia route
-    const flush = () => {
-      if (!timer) return;
-      clearTimeout(timer);
-      timer = null;
-      const state = useBoardStore.getState();
-      saveBoardKeepalive(boardId, {
-        title: state.boardTitle,
-        viewport: state.viewport,
-        elements: currentElements(),
-      });
-    };
-
-    window.addEventListener("pagehide", flush);
-
     return () => {
-      window.removeEventListener("pagehide", flush);
       unsubscribe();
-      flush();
+      if (timer) {
+        clearTimeout(timer);
+        writeLocalViewport(boardId, useBoardStore.getState().viewport);
+      }
     };
-  }, [status, boardId]);
+  }, [boardId]);
 
   /* ------------------------------ sessioni ------------------------------- */
 

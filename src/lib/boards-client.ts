@@ -1,4 +1,3 @@
-import type { CanvasElement } from "@/types";
 import type { BoardDetail, BoardSummary, SessionInfo } from "@/types/api";
 
 async function json<T>(res: Response): Promise<T> {
@@ -37,44 +36,6 @@ export async function createBoardWithId(id: string, title?: string): Promise<Boa
     body: JSON.stringify({ id, title }),
   });
   return json<BoardDetail>(res);
-}
-
-export async function saveBoard(
-  id: string,
-  payload: {
-    title?: string;
-    viewport?: { x: number; y: number; scale: number };
-    elements?: CanvasElement[];
-  }
-): Promise<number> {
-  const res = await fetch(`/api/boards/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = await json<{ ok: boolean; updatedAt: number }>(res);
-  return data.updatedAt;
-}
-
-/** Salvataggio "fire and forget" usato quando la pagina viene chiusa. */
-export function saveBoardKeepalive(
-  id: string,
-  payload: {
-    title?: string;
-    viewport?: { x: number; y: number; scale: number };
-    elements?: CanvasElement[];
-  }
-): void {
-  try {
-    void fetch(`/api/boards/${id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      keepalive: true,
-    }).catch(() => {});
-  } catch {
-    /* pagina in chiusura: nulla da fare */
-  }
 }
 
 export async function deleteBoard(id: string): Promise<void> {

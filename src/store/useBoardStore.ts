@@ -41,6 +41,12 @@ interface BoardStore {
   addElement: (el: CanvasElement) => void;
   updateElement: (id: string, updates: Partial<CanvasElement>) => void;
   removeElement: (id: string) => void;
+  /** Applica un elemento ricevuto dal server senza riemettere operazioni. */
+  applyRemoteElement: (el: CanvasElement) => void;
+  /** Applica una cancellazione remota, scollegando le linee collegate. */
+  applyRemoteDelete: (id: string) => void;
+  applyRemoteOrder: (order: string[]) => void;
+  applyRemoteTitle: (title: string) => void;
   select: (ids: string[], add?: boolean) => void;
   clearSelection: () => void;
   setViewport: (v: Partial<BoardStore["viewport"]>) => void;
@@ -60,6 +66,36 @@ interface BoardStore {
 }
 
 const colors = ["#fef3c7", "#dcfce7", "#dbeafe", "#fce7f3", "#f3e8ff"];
+
+/** Rimuove un elemento e scollega le linee che lo puntavano. */
+function removeWithDetach(
+  state: Pick<BoardStore, "elements" | "order" | "selectedIds">,
+  id: string
+) {
+  const rest = { ...state.elements };
+  delete rest[id];
+
+  const elements: Record<string, CanvasElement> = {};
+  for (const [key, el] of Object.entries(rest)) {
+    if (el.type === "line" && (el.startId === id || el.endId === id)) {
+      elements[key] = {
+        ...el,
+        startId: undefined,
+        endId: undefined,
+        startAnchor: undefined,
+        endAnchor: undefined,
+      };
+    } else {
+      elements[key] = el;
+    }
+  }
+
+  return {
+    elements,
+    order: state.order.filter((oid) => oid !== id),
+    selectedIds: state.selectedIds.filter((sid) => sid !== id),
+  };
+}
 
 export const useBoardStore = create<BoardStore>((set) => ({
   elements: {},
@@ -117,25 +153,34 @@ export const useBoardStore = create<BoardStore>((set) => ({
       };
     }),
 
-  removeElement: (id) =>
+  removeElement: (id) => set((state) => removeWithDetach(state, id)),
+
+  applyRemoteElement: (el) =>
+    set((state) => ({
+      elements: { ...state.elements, [el.id]: el },
+      order: state.order.includes(el.id) ? state.order : [...state.order, el.id],
+    })),
+
+  applyRemoteDelete: (id) =>
+    set((state) => (state.elements[id] ? removeWithDetach(state, id) : state)),
+
+  applyRemoteOrder: (order) =>
     set((state) => {
-      const { [id]: _, ...rest } = state.elements;
-      // scollega le linee che puntavano all'elemento rimosso
-      const cleaned: Record<string, CanvasElement> = {};
-      for (const [key, el] of Object.entries(rest)) {
-        if (el.type === "line" && (el.startId === id || el.endId === id)) {
-          const { startId, endId, startAnchor, endAnchor, ...lineRest } = el;
-          cleaned[key] = { ...lineRest, startId: undefined, endId: undefined } as CanvasElement;
-        } else {
-          cleaned[key] = el;
+      const seen = new Set(order);
+      const next = order.filter((id) => state.elements[id]);
+      for (const id of state.order) {
+        if (!seen.has(id) && state.elements[id]) {
+          next.push(id);
+          seen.add(id);
         }
       }
-      return {
-        elements: cleaned,
-        order: state.order.filter((oid) => oid !== id),
-        selectedIds: state.selectedIds.filter((sid) => sid !== id),
-      };
+      for (const id of Object.keys(state.elements)) {
+        if (!seen.has(id)) next.push(id);
+      }
+      return { order: next };
     }),
+
+  applyRemoteTitle: (title) => set({ boardTitle: title }),
 
   select: (ids, add = false) =>
     set((state) => ({
