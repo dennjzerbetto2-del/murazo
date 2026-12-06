@@ -38,6 +38,15 @@ export async function createBoardWithId(id: string, title?: string): Promise<Boa
   return json<BoardDetail>(res);
 }
 
+export async function createBoardFromTemplate(templateId: string, title?: string): Promise<BoardDetail> {
+  const res = await fetch("/api/boards", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ templateId, title }),
+  });
+  return json<BoardDetail>(res);
+}
+
 export async function deleteBoard(id: string): Promise<void> {
   await fetch(`/api/boards/${id}`, { method: "DELETE" });
 }

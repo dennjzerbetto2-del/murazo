@@ -1,5 +1,5 @@
 import { nanoid } from "nanoid";
-import { boardExists, createBoard, getBoard, listBoards } from "@/lib/db";
+import { boardExists, createBoard, createBoardFromTemplate, getBoard, listBoards } from "@/lib/db";
 
 export async function GET(request: Request) {
   // riferimento esplicito alla request: la risposta è sempre dinamica
@@ -18,6 +18,13 @@ export async function POST(request: Request) {
 
   if (boardExists(id)) {
     return Response.json(getBoard(id));
+  }
+
+  const templateId = typeof body?.templateId === "string" ? body.templateId.trim() : "";
+  if (templateId) {
+    const board = createBoardFromTemplate(templateId, typeof body.title === "string" ? body.title : undefined, id);
+    if (!board) return Response.json({ error: "Template non trovato" }, { status: 404 });
+    return Response.json(board, { status: 201 });
   }
 
   return Response.json(createBoard(title, id), { status: 201 });

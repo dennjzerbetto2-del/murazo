@@ -3,8 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { nanoid } from "nanoid";
 import type { CanvasElement } from "@/types";
-import type { BoardDetail, BoardSummary, SessionInfo } from "@/types/api";
+import type { BoardDetail, BoardSummary, SessionInfo, TemplateDetail, TemplateSummary } from "@/types/api";
 import type { BoardEvent, BoardOp } from "@/types/sync";
+import { instantiateTemplateAt } from "@/lib/template-elements";
 
 const DB_PATH = process.env.MURAZO_DB ?? path.join(process.cwd(), "data", "murazo.db");
 
@@ -56,6 +57,14 @@ function ensureSchema(db: DatabaseSync) {
       id         TEXT NOT NULL,
       deleted_at INTEGER NOT NULL,
       PRIMARY KEY (board_id, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS templates (
+      id         TEXT PRIMARY KEY,
+      title      TEXT NOT NULL,
+      elements   TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_elements_board ON elements(board_id, z);
@@ -212,6 +221,118 @@ export function saveBoard(
 export function deleteBoard(id: string): boolean {
   const result = getDb().prepare("DELETE FROM boards WHERE id = ?").run(id);
   return Number(result.changes) > 0;
+}
+
+/* ------------------------------ templates ----------------------------- */
+
+function parseTemplateElements(raw: unknown): CanvasElement[] {
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? (parsed as CanvasElement[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function listTemplates(): TemplateSummary[] {
+  const rows = getDb()
+    .prepare("SELECT id, title, elements, created_at, updated_at FROM templates ORDER BY updated_at DESC")
+    .all() as Row[];
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    title: String(r.title),
+    elementCount: parseTemplateElements(r.elements).length,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  }));
+}
+
+export function getTemplate(id: string): TemplateDetail | null {
+  const row = getDb()
+    .prepare("SELECT id, title, elements, created_at, updated_at FROM templates WHERE id = ?")
+    .get(id) as Row | undefined;
+  if (!row) return null;
+
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    elements: parseTemplateElements(row.elements),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+export function createTemplate(
+  title = "Template senza titolo",
+  elements: CanvasElement[] = [],
+  id = nanoid()
+): TemplateDetail {
+  const now = Date.now();
+  const finalTitle = title.trim() || "Template senza titolo";
+  getDb()
+    .prepare("INSERT INTO templates (id, title, elements, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+    .run(id, finalTitle, JSON.stringify(elements), now, now);
+
+  return { id, title: finalTitle, elements, createdAt: now, updatedAt: now };
+}
+
+export function renameTemplate(id: string, title: string): TemplateDetail | null {
+  const finalTitle = title.trim();
+  if (!finalTitle) return null;
+
+  const result = getDb()
+    .prepare("UPDATE templates SET title = ?, updated_at = ? WHERE id = ?")
+    .run(finalTitle, Date.now(), id);
+  if (Number(result.changes) === 0) return null;
+  return getTemplate(id);
+}
+
+export function deleteTemplate(id: string): boolean {
+  const result = getDb().prepare("DELETE FROM templates WHERE id = ?").run(id);
+  return Number(result.changes) > 0;
+}
+
+/**
+ * Crea una board copiando il contenuto di un template. Gli elementi vengono
+ * riposizionati vicino all'origine, così la nuova board si apre sul contenuto
+ * anche senza una viewport salvata.
+ */
+export function createBoardFromTemplate(
+  templateId: string,
+  title?: string,
+  id = nanoid()
+): BoardDetail | null {
+  const template = getTemplate(templateId);
+  if (!template) return null;
+
+  const elements = instantiateTemplateAt(template.elements, { x: 80, y: 80 });
+  const boardTitle = title?.trim() || template.title;
+  const now = Date.now();
+  const db = getDb();
+
+  db.exec("BEGIN");
+  try {
+    db.prepare("INSERT INTO boards (id, title, viewport, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
+      id,
+      boardTitle,
+      JSON.stringify({ x: 0, y: 0, scale: 1 }),
+      now,
+      now
+    );
+
+    const insert = db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)");
+    elements.forEach((el, index) => {
+      insert.run(id, el.id, el.type, JSON.stringify(el), index);
+    });
+
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+
+  return getBoard(id);
 }
 
 /* ------------------------------ op log ------------------------------- */

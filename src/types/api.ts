@@ -26,3 +26,19 @@ export interface SessionInfo {
   color: string;
   lastSeenAt: number;
 }
+
+export interface TemplateSummary {
+  id: string;
+  title: string;
+  elementCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TemplateDetail {
+  id: string;
+  title: string;
+  elements: CanvasElement[];
+  createdAt: number;
+  updatedAt: number;
+}

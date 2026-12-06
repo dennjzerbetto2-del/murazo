@@ -4,9 +4,10 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, Plus, StickyNote, Trash2, Users } from "lucide-react";
-import { createBoard, deleteBoard, fetchBoards } from "@/lib/boards-client";
-import type { BoardSummary } from "@/types/api";
+import { LayoutTemplate, Loader2, Plus, StickyNote, Trash2, Users } from "lucide-react";
+import { createBoard, createBoardFromTemplate, deleteBoard, fetchBoards } from "@/lib/boards-client";
+import { deleteTemplate, fetchTemplates } from "@/lib/templates-client";
+import type { BoardSummary, TemplateSummary } from "@/types/api";
 
 function formatDate(timestamp: number): string {
   const date = new Date(timestamp);
@@ -25,19 +26,24 @@ function formatDate(timestamp: number): string {
 export default function Home() {
   const router = useRouter();
   const [boards, setBoards] = useState<BoardSummary[]>([]);
+  const [templates, setTemplates] = useState<TemplateSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [templatesLoading, setTemplatesLoading] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [usingTemplateId, setUsingTemplateId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const list = await fetchBoards();
+      const [list, templateList] = await Promise.all([fetchBoards(), fetchTemplates()]);
       setBoards(list);
+      setTemplates(templateList);
       setError(null);
     } catch {
-      setError("Impossibile caricare le board. Il server è attivo?");
+      setError("Impossibile caricare board e template. Il server è attivo?");
     } finally {
       setLoading(false);
+      setTemplatesLoading(false);
     }
   }, []);
 
@@ -54,7 +60,24 @@ export default function Home() {
       router.push(`/board/${board.id}`);
     } catch {
       setError("Creazione della board non riuscita.");
+    } finally {
+      // se si torna alla home lo stato non deve restare bloccato
       setCreating(false);
+    }
+  };
+
+  const handleCreateFromTemplate = async (template: TemplateSummary) => {
+    if (usingTemplateId) return;
+    setUsingTemplateId(template.id);
+    setError(null);
+    try {
+      const board = await createBoardFromTemplate(template.id, template.title);
+      router.push(`/board/${board.id}`);
+    } catch {
+      setError("Creazione della board dal template non riuscita.");
+    } finally {
+      // se si torna alla home lo stato non deve restare bloccato
+      setUsingTemplateId(null);
     }
   };
 
@@ -66,6 +89,18 @@ export default function Home() {
       await deleteBoard(board.id);
     } catch {
       setError("Eliminazione non riuscita.");
+      void load();
+    }
+  };
+
+  const handleDeleteTemplate = async (template: TemplateSummary) => {
+    const ok = window.confirm(`Eliminare il template "${template.title}"? L'operazione è definitiva.`);
+    if (!ok) return;
+    setTemplates((prev) => prev.filter((item) => item.id !== template.id));
+    try {
+      await deleteTemplate(template.id);
+    } catch {
+      setError("Eliminazione del template non riuscita.");
       void load();
     }
   };
@@ -105,6 +140,67 @@ export default function Home() {
         {error && (
           <div className="mt-6 px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700">{error}</div>
         )}
+
+        <section className="mt-10">
+          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
+            <LayoutTemplate size={14} />
+            Template
+            {!templatesLoading && <span className="text-neutral-400">({templates.length})</span>}
+          </div>
+
+          {templatesLoading ? (
+            <div className="mt-4 flex items-center gap-2 text-sm text-neutral-500">
+              <Loader2 size={16} className="animate-spin" /> Caricamento template…
+            </div>
+          ) : templates.length === 0 ? (
+            <p className="mt-4 text-sm text-neutral-500">
+              Nessun template. Apri una board e usa il pulsante Template per salvarne il contenuto.
+            </p>
+          ) : (
+            <ul className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {templates.map((template) => (
+                <li
+                  key={template.id}
+                  className="group relative rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm hover:shadow-md hover:border-neutral-300 transition"
+                >
+                  <div className="flex items-start gap-2.5 pr-7">
+                    <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-neutral-100 text-neutral-600">
+                      <LayoutTemplate size={15} />
+                    </span>
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-semibold text-neutral-900 line-clamp-2">{template.title}</h2>
+                      <p className="mt-0.5 text-xs text-neutral-500">
+                        {template.elementCount} {template.elementCount === 1 ? "elemento" : "elementi"} ·{" "}
+                        {formatDate(template.updatedAt)}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateFromTemplate(template)}
+                    disabled={usingTemplateId !== null}
+                    className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-neutral-200 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    {usingTemplateId === template.id ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Plus size={14} />
+                    )}
+                    Crea board dal template
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteTemplate(template)}
+                    title="Elimina template"
+                    className="absolute top-3 right-3 p-1.5 rounded-lg text-neutral-400 opacity-0 group-hover:opacity-100 hover:bg-red-50 hover:text-red-600 focus:opacity-100 transition cursor-pointer"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
         <section className="mt-10">
           <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
