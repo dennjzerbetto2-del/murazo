@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, CloudOff, Loader2 } from "lucide-react";
 import { useBoardStore } from "@/store/useBoardStore";
 import type { SessionInfo } from "@/types/api";
+import TemplateMenu from "@/components/ui/TemplateMenu";
 
 interface BoardHeaderProps {
   sessions: SessionInfo[];
@@ -151,6 +152,8 @@ export default function BoardHeader({ sessions, currentSessionId }: BoardHeaderP
           </>
         )}
       </div>
+
+      <TemplateMenu />
     </div>
   );
 }

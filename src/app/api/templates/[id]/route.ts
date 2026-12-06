@@ -1,0 +1,29 @@
+import { deleteTemplate, getTemplate, renameTemplate } from "@/lib/db";
+
+type Ctx = { params: Promise<{ id: string }> };
+
+export async function GET(_request: Request, { params }: Ctx) {
+  const { id } = await params;
+  const template = getTemplate(id);
+  if (!template) return Response.json({ error: "Template non trovato" }, { status: 404 });
+  return Response.json(template);
+}
+
+export async function PATCH(request: Request, { params }: Ctx) {
+  const { id } = await params;
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object" || typeof body.title !== "string") {
+    return Response.json({ error: "Titolo non valido" }, { status: 400 });
+  }
+
+  const template = renameTemplate(id, body.title);
+  if (!template) return Response.json({ error: "Template non trovato" }, { status: 404 });
+  return Response.json(template);
+}
+
+export async function DELETE(_request: Request, { params }: Ctx) {
+  const { id } = await params;
+  const removed = deleteTemplate(id);
+  if (!removed) return Response.json({ error: "Template non trovato" }, { status: 404 });
+  return Response.json({ ok: true });
+}

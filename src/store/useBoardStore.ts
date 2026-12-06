@@ -39,6 +39,8 @@ interface BoardStore {
 
   setTool: (tool: BoardStore["tool"]) => void;
   addElement: (el: CanvasElement) => void;
+  /** Inserisce più elementi in un solo aggiornamento (es. un template). */
+  addElements: (els: CanvasElement[]) => void;
   updateElement: (id: string, updates: Partial<CanvasElement>) => void;
   removeElement: (id: string) => void;
   /** Applica un elemento ricevuto dal server senza riemettere operazioni. */
@@ -140,6 +142,18 @@ export const useBoardStore = create<BoardStore>((set) => ({
       elements: { ...state.elements, [el.id]: el },
       order: state.order.includes(el.id) ? state.order : [...state.order, el.id],
     })),
+
+  addElements: (els) =>
+    set((state) => {
+      if (els.length === 0) return state;
+      const elements = { ...state.elements };
+      const order = [...state.order];
+      for (const el of els) {
+        elements[el.id] = el;
+        if (!order.includes(el.id)) order.push(el.id);
+      }
+      return { elements, order, selectedIds: els.map((el) => el.id), tool: "select" };
+    }),
 
   updateElement: (id, updates) =>
     set((state) => {
