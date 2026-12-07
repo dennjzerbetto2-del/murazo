@@ -2,7 +2,8 @@
 
 import { Fragment, useRef, useState, useEffect, useCallback } from "react";
 import { Stage, Layer, Rect, Ellipse, Circle, Line, Group, Text, Transformer, Image as KonvaImage } from "react-konva";
-import { useBoardStore } from "@/store/useBoardStore";
+import type Konva from "konva";
+import { useBoardStore, ELEMENT_DEFAULTS } from "@/store/useBoardStore";
 import { copyImagesToClipboard, readImageDimensions, uploadImageFile } from "@/lib/images-client";
 import { borderPoint, lineEndpoints, shapeCenter } from "@/lib/line-geometry";
 import type { CanvasElement, StickyElement, ShapeElement, LineElement, FrameElement, ImageElement, TextElement, LineStyle } from "@/types";
@@ -408,6 +409,8 @@ export default function CanvasBoard() {
   const stageRef = useRef<any>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const transformerRef = useRef<any>(null);
+  const previewRef = useRef<Konva.Group>(null);
+  const previewShownRef = useRef(false);
   const dragBase = useRef<Record<string, number[]>>({});
 
   const {
@@ -416,6 +419,7 @@ export default function CanvasBoard() {
     selectedIds,
     viewport,
     tool,
+    pendingStickyColor,
     setViewport,
     addSticky,
     addText,
@@ -438,6 +442,8 @@ export default function CanvasBoard() {
   const [editPos, setEditPos] = useState({ x: 0, y: 0, width: 200, height: 160 });
   const [importing, setImporting] = useState(0);
   const editingIdRef = useRef<string | null>(null);
+  /** I tool che creano un elemento con un click mostrano l'anteprima sotto il mouse. */
+  const creationTool = tool !== "select" && tool !== "line";
 
   useEffect(() => {
     editingIdRef.current = editingId;
@@ -535,6 +541,16 @@ export default function CanvasBoard() {
     }
   }, [tool]);
 
+  /** Nasconde l'anteprima quando si cambia tool. */
+  useEffect(() => {
+    previewShownRef.current = false;
+    const node = previewRef.current;
+    if (node) {
+      node.visible(false);
+      node.getLayer()?.batchDraw();
+    }
+  }, [tool]);
+
   const pointerPos = (): Pt => {
     const stage = stageRef.current;
     const pointer = stage.getPointerPosition();
@@ -542,6 +558,26 @@ export default function CanvasBoard() {
       x: (pointer.x - viewport.x) / viewport.scale,
       y: (pointer.y - viewport.y) / viewport.scale,
     };
+  };
+
+  /** Sposta l'anteprima dell'elemento da creare sotto il puntatore. */
+  const movePreview = () => {
+    const node = previewRef.current;
+    if (!node) return;
+    node.position(pointerPos());
+    if (!previewShownRef.current) {
+      previewShownRef.current = true;
+      node.visible(true);
+    }
+    node.getLayer()?.batchDraw();
+  };
+
+  const hidePreview = () => {
+    previewShownRef.current = false;
+    const node = previewRef.current;
+    if (!node) return;
+    node.visible(false);
+    node.getLayer()?.batchDraw();
   };
 
   const handleWheel = (e: any) => {
@@ -646,6 +682,7 @@ export default function CanvasBoard() {
 
   const handleMouseMove = (e: any) => {
     ctrlRef.current = !!(e?.evt?.ctrlKey || e?.evt?.metaKey);
+    if (creationTool) movePreview();
     if (tool !== "line" || !lineStartRef.current) return;
     const pos = snapAngle(lineStartRef.current, pointerPos());
     lineDragRef.current = pos;
@@ -690,6 +727,7 @@ export default function CanvasBoard() {
   const editingTextEl = editingEl?.type === "text" ? editingEl : undefined;
   const editingSticky = editingEl?.type === "sticky";
   const editingFrame = editingEl?.type === "frame";
+  const previewEllipse = tool === "circle" ? ELEMENT_DEFAULTS.circle : ELEMENT_DEFAULTS.ellipse;
 
   return (
     <div className="w-full h-full relative">
@@ -713,6 +751,7 @@ export default function CanvasBoard() {
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onClick={handleClick}
+        onMouseLeave={hidePreview}
         style={{
           cursor:
             tool === "line"
@@ -962,6 +1001,97 @@ export default function CanvasBoard() {
 
             return null;
           })}
+
+          {/* anteprima dell'elemento che verrà creato sotto il puntatore */}
+          {creationTool && (
+            <Group key={tool} ref={previewRef} listening={false} opacity={0.6} visible={false}>
+              {tool === "sticky" && (
+                <>
+                  <Rect
+                    width={ELEMENT_DEFAULTS.sticky.width}
+                    height={ELEMENT_DEFAULTS.sticky.height}
+                    fill={pendingStickyColor}
+                    cornerRadius={4}
+                    shadowColor="black"
+                    shadowBlur={6}
+                    shadowOpacity={0.15}
+                    shadowOffsetY={2}
+                  />
+                  <Text
+                    text="New note"
+                    x={12}
+                    y={12}
+                    width={ELEMENT_DEFAULTS.sticky.width - 24}
+                    height={ELEMENT_DEFAULTS.sticky.height - 24}
+                    fontSize={14}
+                    fill="#1e293b"
+                    wrap="word"
+                    lineHeight={1.4}
+                  />
+                </>
+              )}
+
+              {tool === "text" && (
+                <>
+                  <Rect
+                    width={ELEMENT_DEFAULTS.text.width}
+                    height={ELEMENT_DEFAULTS.text.height}
+                    fill="rgba(148,163,184,0.08)"
+                    stroke="#94a3b8"
+                    strokeWidth={1}
+                    dash={[6, 4]}
+                  />
+                  <Text
+                    text="Scrivi qualcosa…"
+                    width={ELEMENT_DEFAULTS.text.width}
+                    height={ELEMENT_DEFAULTS.text.height}
+                    fontSize={20}
+                    fontFamily="Arial, Helvetica, sans-serif"
+                    fill="#1e293b"
+                    lineHeight={1.3}
+                    wrap="word"
+                  />
+                </>
+              )}
+
+              {tool === "rect" && (
+                <Rect
+                  width={ELEMENT_DEFAULTS.rect.width}
+                  height={ELEMENT_DEFAULTS.rect.height}
+                  fill={ELEMENT_DEFAULTS.rect.fill}
+                  stroke={ELEMENT_DEFAULTS.rect.stroke}
+                  strokeWidth={ELEMENT_DEFAULTS.rect.strokeWidth}
+                  cornerRadius={6}
+                />
+              )}
+
+              {(tool === "ellipse" || tool === "circle") && (
+                <Ellipse
+                  x={previewEllipse.width / 2}
+                  y={previewEllipse.height / 2}
+                  radiusX={previewEllipse.width / 2}
+                  radiusY={previewEllipse.height / 2}
+                  fill={previewEllipse.fill}
+                  stroke={previewEllipse.stroke}
+                  strokeWidth={previewEllipse.strokeWidth}
+                />
+              )}
+
+              {tool === "frame" && (
+                <>
+                  <Rect
+                    width={ELEMENT_DEFAULTS.frame.width}
+                    height={ELEMENT_DEFAULTS.frame.height}
+                    stroke={ELEMENT_DEFAULTS.frame.stroke}
+                    strokeWidth={2}
+                    dash={[8, 4]}
+                    fill="transparent"
+                  />
+                  <Text text="Frame" x={8} y={-20} fontSize={14} fill="#475569" fontStyle="bold" />
+                </>
+              )}
+            </Group>
+          )}
 
           {selectedLine && tool === "select" && !editingId && (
             <LineHandles line={selectedLine} elements={elements} scale={viewport.scale} onUpdate={updateElement} />
