@@ -21,6 +21,8 @@ interface BoardStore {
   selectedIds: string[];
   viewport: { x: number; y: number; scale: number };
   tool: "select" | "sticky" | "text" | "rect" | "ellipse" | "circle" | "line" | "frame";
+  /** Colore scelto per la prossima nota adesiva (mostrato nell'anteprima). */
+  pendingStickyColor: string;
 
   boardId: string | null;
   boardTitle: string;
@@ -69,6 +71,38 @@ interface BoardStore {
 
 const colors = ["#fef3c7", "#dcfce7", "#dbeafe", "#fce7f3", "#f3e8ff"];
 
+function pickStickyColor(): string {
+  return colors[Math.floor(Math.random() * colors.length)];
+}
+
+/** Misure e stile predefiniti degli elementi creati dai tool (riusati dall'anteprima). */
+export const ELEMENT_DEFAULTS = {
+  sticky: { width: 200, height: 160 },
+  text: { width: 360, height: 90 },
+  rect: {
+    width: 160,
+    height: 120,
+    fill: "rgba(59,130,246,0.1)",
+    stroke: "#3b82f6",
+    strokeWidth: 2,
+  },
+  ellipse: {
+    width: 160,
+    height: 120,
+    fill: "rgba(16,185,129,0.1)",
+    stroke: "#10b981",
+    strokeWidth: 2,
+  },
+  circle: {
+    width: 140,
+    height: 140,
+    fill: "rgba(16,185,129,0.1)",
+    stroke: "#10b981",
+    strokeWidth: 2,
+  },
+  frame: { width: 400, height: 300, stroke: "#94a3b8" },
+} as const;
+
 /** Rimuove un elemento e scollega le linee che lo puntavano. */
 function removeWithDetach(
   state: Pick<BoardStore, "elements" | "order" | "selectedIds">,
@@ -105,6 +139,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
   selectedIds: [],
   viewport: { x: 0, y: 0, scale: 1 },
   tool: "select",
+  pendingStickyColor: colors[0],
 
   boardId: null,
   boardTitle: "Board senza titolo",
@@ -135,7 +170,12 @@ export const useBoardStore = create<BoardStore>((set) => ({
   setSaveStatus: (status) => set({ saveStatus: status }),
   markSaved: (at) => set({ saveStatus: "saved", lastSavedAt: at }),
 
-  setTool: (tool) => set({ tool }),
+  setTool: (tool) =>
+    set((state) =>
+      tool === "sticky" && state.tool !== "sticky"
+        ? { tool, pendingStickyColor: pickStickyColor() }
+        : { tool }
+    ),
 
   addElement: (el) =>
     set((state) => ({
@@ -208,29 +248,33 @@ export const useBoardStore = create<BoardStore>((set) => ({
 
   addSticky: (pos) => {
     const id = nanoid();
-    const el: StickyElement = {
-      id,
-      type: "sticky",
-      x: pos.x,
-      y: pos.y,
-      width: 200,
-      height: 160,
-      text: "New note",
-      color: colors[Math.floor(Math.random() * colors.length)],
-    };
-    set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
+    const { width, height } = ELEMENT_DEFAULTS.sticky;
+    set((state) => {
+      const el: StickyElement = {
+        id,
+        type: "sticky",
+        x: pos.x,
+        y: pos.y,
+        width,
+        height,
+        text: "New note",
+        color: state.pendingStickyColor,
+      };
+      return { elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] };
+    });
     return id;
   },
 
   addText: (pos) => {
     const id = nanoid();
+    const { width, height } = ELEMENT_DEFAULTS.text;
     const el: TextElement = {
       id,
       type: "text",
       x: pos.x,
       y: pos.y,
-      width: 360,
-      height: 90,
+      width,
+      height,
       text: "Scrivi qualcosa…",
       fontSize: 20,
       fill: "#1e293b",
@@ -250,11 +294,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       type: "rect",
       x: pos.x,
       y: pos.y,
-      width: 160,
-      height: 120,
-      fill: "rgba(59,130,246,0.1)",
-      stroke: "#3b82f6",
-      strokeWidth: 2,
+      ...ELEMENT_DEFAULTS.rect,
     };
     set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
     return id;
@@ -262,16 +302,12 @@ export const useBoardStore = create<BoardStore>((set) => ({
 
   addEllipse: (pos, shape = "ellipse") => {
     const id = nanoid();
-    const size = shape === "circle" ? { width: 140, height: 140 } : { width: 160, height: 120 };
     const el: ShapeElement = {
       id,
       type: "ellipse",
       x: pos.x,
       y: pos.y,
-      ...size,
-      fill: "rgba(16,185,129,0.1)",
-      stroke: "#10b981",
-      strokeWidth: 2,
+      ...(shape === "circle" ? ELEMENT_DEFAULTS.circle : ELEMENT_DEFAULTS.ellipse),
     };
     set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
     return id;
@@ -279,15 +315,16 @@ export const useBoardStore = create<BoardStore>((set) => ({
 
   addFrame: (pos) => {
     const id = nanoid();
+    const { width, height, stroke } = ELEMENT_DEFAULTS.frame;
     const el: FrameElement = {
       id,
       type: "frame",
       x: pos.x,
       y: pos.y,
-      width: 400,
-      height: 300,
+      width,
+      height,
       title: "Frame",
-      stroke: "#94a3b8",
+      stroke,
     };
     set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
     return id;
