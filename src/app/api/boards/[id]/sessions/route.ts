@@ -1,4 +1,5 @@
 import { boardExists, createSession, listActiveSessions } from "@/lib/db";
+import { normalizeAvatar, normalizeName } from "@/lib/session-profile";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -18,6 +19,10 @@ export async function POST(request: Request, { params }: Ctx) {
   }
 
   const body = await request.json().catch(() => ({}));
-  const name = typeof body?.name === "string" ? body.name : undefined;
-  return Response.json(createSession(id, name), { status: 201 });
+  const name = normalizeName(typeof body?.name === "string" ? body.name : "");
+  if (!name) {
+    return Response.json({ error: "Inserisci un nome per entrare" }, { status: 400 });
+  }
+  const avatar = normalizeAvatar(typeof body?.avatar === "string" ? body.avatar : "");
+  return Response.json(createSession(id, name, avatar), { status: 201 });
 }

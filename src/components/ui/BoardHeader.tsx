@@ -7,10 +7,12 @@ import { useBoardStore } from "@/store/useBoardStore";
 import type { SessionInfo } from "@/types/api";
 import TemplateMenu from "@/components/ui/TemplateMenu";
 import ExportMenu from "@/components/ui/ExportMenu";
+import NamePrompt from "@/components/ui/NamePrompt";
 
 interface BoardHeaderProps {
   sessions: SessionInfo[];
   currentSessionId: string | null;
+  onRename: (name: string, avatar: string) => void;
 }
 
 function initials(name: string): string {
@@ -67,11 +69,13 @@ function relativeTime(timestamp: number): string {
   return `${hours} h fa`;
 }
 
-export default function BoardHeader({ sessions, currentSessionId }: BoardHeaderProps) {
+export default function BoardHeader({ sessions, currentSessionId, onRename }: BoardHeaderProps) {
   const boardTitle = useBoardStore((s) => s.boardTitle);
   const setBoardTitle = useBoardStore((s) => s.setBoardTitle);
   const [draft, setDraft] = useState(boardTitle);
+  const [renaming, setRenaming] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const currentSession = sessions.find((session) => session.id === currentSessionId) ?? null;
 
   useEffect(() => {
     setDraft(boardTitle);
@@ -132,18 +136,37 @@ export default function BoardHeader({ sessions, currentSessionId }: BoardHeaderP
           <>
             <span className="h-4 w-px bg-neutral-200 shrink-0" />
             <div className="flex items-center shrink-0">
-              {sessions.slice(0, 5).map((session, index) => (
-                <div
-                  key={session.id}
-                  title={session.id === currentSessionId ? `${session.name} (tu)` : session.name}
-                  className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-semibold text-white border-2 border-white ${
-                    index > 0 ? "-ml-2" : ""
-                  } ${session.id === currentSessionId ? "ring-2 ring-neutral-900/20" : ""}`}
-                  style={{ backgroundColor: session.color }}
-                >
-                  {initials(session.name)}
-                </div>
-              ))}
+              {sessions.slice(0, 5).map((session, index) => {
+                const isCurrent = session.id === currentSessionId;
+                const className = `w-7 h-7 rounded-full flex items-center justify-center border-2 border-white ${
+                  session.avatar ? "text-[15px] leading-none" : "text-[11px] font-semibold"
+                } ${index > 0 ? "-ml-2" : ""} ${
+                  isCurrent ? "ring-2 ring-neutral-900/20 cursor-pointer hover:brightness-110" : ""
+                }`;
+
+                return isCurrent ? (
+                  <button
+                    key={session.id}
+                    type="button"
+                    onClick={() => setRenaming(true)}
+                    title={`${session.name} (tu) · Cambia nome e avatar`}
+                    aria-label={`${session.name} (tu) · Cambia nome e avatar`}
+                    className={className}
+                    style={{ backgroundColor: session.color }}
+                  >
+                    {session.avatar || initials(session.name)}
+                  </button>
+                ) : (
+                  <div
+                    key={session.id}
+                    title={session.name}
+                    className={className}
+                    style={{ backgroundColor: session.color }}
+                  >
+                    {session.avatar || initials(session.name)}
+                  </div>
+                );
+              })}
               {sessions.length > 5 && (
                 <div className="-ml-2 w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-semibold text-neutral-600 bg-neutral-100 border-2 border-white">
                   +{sessions.length - 5}
@@ -156,6 +179,19 @@ export default function BoardHeader({ sessions, currentSessionId }: BoardHeaderP
 
       <TemplateMenu />
       <ExportMenu />
+
+      {renaming && currentSession && (
+        <NamePrompt
+          initialName={currentSession.name}
+          initialAvatar={currentSession.avatar}
+          submitLabel="Salva"
+          onSubmit={(value, avatar) => {
+            onRename(value, avatar);
+            setRenaming(false);
+          }}
+          onCancel={() => setRenaming(false)}
+        />
+      )}
     </div>
   );
 }
