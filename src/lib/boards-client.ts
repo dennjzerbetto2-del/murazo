@@ -57,11 +57,28 @@ export async function fetchSessions(boardId: string): Promise<SessionInfo[]> {
   return data.sessions;
 }
 
-export async function createSession(boardId: string, name?: string): Promise<SessionInfo> {
+export async function createSession(
+  boardId: string,
+  name: string,
+  avatar: string
+): Promise<SessionInfo> {
   const res = await fetch(`/api/boards/${boardId}/sessions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(name ? { name } : {}),
+    body: JSON.stringify({ name, avatar }),
+  });
+  return json<SessionInfo>(res);
+}
+
+export async function renameSession(
+  sessionId: string,
+  name: string,
+  avatar: string
+): Promise<SessionInfo> {
+  const res = await fetch(`/api/sessions/${sessionId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, avatar }),
   });
   return json<SessionInfo>(res);
 }

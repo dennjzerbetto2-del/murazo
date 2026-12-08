@@ -1,11 +1,27 @@
 import { deleteSession, touchSession } from "@/lib/db";
+import { normalizeAvatar, normalizeName } from "@/lib/session-profile";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-/** Heartbeat della sessione: mantiene vivo il partecipante. */
-export async function PATCH(_request: Request, { params }: Ctx) {
+/** Heartbeat della sessione e, se presenti, aggiornamento di nome e avatar. */
+export async function PATCH(request: Request, { params }: Ctx) {
   const { id } = await params;
-  const session = touchSession(id);
+
+  const body = await request.json().catch(() => ({}));
+  const updates: { name?: string; avatar?: string } = {};
+
+  if (typeof body?.name === "string") {
+    const name = normalizeName(body.name);
+    if (!name) {
+      return Response.json({ error: "Il nome non può essere vuoto" }, { status: 400 });
+    }
+    updates.name = name;
+  }
+  if (typeof body?.avatar === "string") {
+    updates.avatar = normalizeAvatar(body.avatar);
+  }
+
+  const session = touchSession(id, updates);
   if (!session) return Response.json({ error: "Sessione non trovata" }, { status: 404 });
   return Response.json(session);
 }

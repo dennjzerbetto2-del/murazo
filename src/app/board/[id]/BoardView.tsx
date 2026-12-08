@@ -5,6 +5,7 @@ import CanvasBoard from "@/components/canvas/CanvasBoard";
 import Toolbar from "@/components/ui/Toolbar";
 import PropertiesPanel from "@/components/ui/PropertiesPanel";
 import BoardHeader from "@/components/ui/BoardHeader";
+import NamePrompt from "@/components/ui/NamePrompt";
 import { useBoardStore } from "@/store/useBoardStore";
 import {
   createBoardWithId,
@@ -13,29 +14,14 @@ import {
   fetchSessions,
   heartbeatSession,
   leaveSession,
+  renameSession,
 } from "@/lib/boards-client";
 import { startBoardSync } from "@/lib/board-sync";
+import { readStoredProfile, storeProfile, type StoredProfile } from "@/lib/session-profile";
 import type { SessionInfo } from "@/types/api";
 
-const NAME_KEY = "murazo:session-name";
 const HEARTBEAT_MS = 20_000;
 const SESSIONS_POLL_MS = 10_000;
-
-function readLocalName(): string | undefined {
-  try {
-    return sessionStorage.getItem(NAME_KEY) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function writeLocalName(name: string) {
-  try {
-    sessionStorage.setItem(NAME_KEY, name);
-  } catch {
-    /* storage non disponibile: nessun problema */
-  }
-}
 
 type Viewport = { x: number; y: number; scale: number };
 
@@ -80,6 +66,32 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const boardRevRef = useRef(0);
+  const [profile, setProfile] = useState<StoredProfile>(() => readStoredProfile());
+  const profileRef = useRef<StoredProfile>(profile);
+  const hasName = Boolean(profile.name);
+
+  /* ------------------------------- nome utente ---------------------------- */
+
+  const handleNameSubmit = (value: string, avatar: string) => {
+    const stored = storeProfile({ name: value, avatar });
+    if (!stored.name) return;
+    profileRef.current = stored;
+    setProfile(stored);
+  };
+
+  const handleRename = (value: string, avatar: string) => {
+    const stored = storeProfile({ name: value, avatar });
+    if (!stored.name) return;
+    profileRef.current = stored;
+    setProfile(stored);
+
+    const current = sessionIdRef.current;
+    if (!current) return;
+    setSessions((prev) =>
+      prev.map((s) => (s.id === current ? { ...s, name: stored.name, avatar: stored.avatar } : s))
+    );
+    void renameSession(current, stored.name, stored.avatar).catch(() => {});
+  };
 
   /* ----------------------------- caricamento ----------------------------- */
 
@@ -147,9 +159,11 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   /* ------------------------------ sessioni ------------------------------- */
 
   useEffect(() => {
-    if (status !== "ready" || !boardId) return;
+    if (status !== "ready" || !boardId || !hasName) return;
 
     let cancelled = false;
+    const currentProfile = profileRef.current;
+    if (!currentProfile.name) return;
 
     const refresh = async () => {
       try {
@@ -162,12 +176,11 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
 
     (async () => {
       try {
-        const session = await createSession(boardId, readLocalName());
+        const session = await createSession(boardId, currentProfile.name, currentProfile.avatar);
         if (cancelled) {
           void leaveSession(session.id);
           return;
         }
-        writeLocalName(session.name);
         sessionIdRef.current = session.id;
         setSessionId(session.id);
         await refresh();
@@ -197,7 +210,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
       leave();
       sessionIdRef.current = null;
     };
-  }, [status, boardId]);
+  }, [status, boardId, hasName]);
 
   /* ------------------------------ cancella ------------------------------- */
 
@@ -244,9 +257,10 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   return (
     <div className="relative w-screen h-screen overflow-hidden">
       <CanvasBoard />
-      <BoardHeader sessions={sessions} currentSessionId={sessionId} />
+      <BoardHeader sessions={sessions} currentSessionId={sessionId} onRename={handleRename} />
       <Toolbar />
       <PropertiesPanel />
+      {!hasName && <NamePrompt onSubmit={handleNameSubmit} />}
     </div>
   );
 }

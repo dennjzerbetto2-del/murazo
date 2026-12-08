@@ -39,6 +39,7 @@ function ensureSchema(db: DatabaseSync) {
       id           TEXT PRIMARY KEY,
       board_id     TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
       name         TEXT NOT NULL,
+      avatar       TEXT NOT NULL DEFAULT '',
       color        TEXT NOT NULL,
       created_at   INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL
@@ -71,6 +72,12 @@ function ensureSchema(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS idx_sessions_board ON sessions(board_id, last_seen_at);
     CREATE INDEX IF NOT EXISTS idx_board_ops_board ON board_ops(board_id, seq);
   `);
+
+  // migrazione per i database creati prima dell'introduzione degli avatar
+  const sessionColumns = db.prepare("PRAGMA table_info(sessions)").all() as Row[];
+  if (!sessionColumns.some((column) => String(column.name) === "avatar")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN avatar TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 function openDatabase(): DatabaseSync {
@@ -481,33 +488,50 @@ export function listBoardOps(boardId: string, since: number): BoardEvent[] {
 
 const SESSION_COLORS = ["#2563eb", "#16a34a", "#db2777", "#ea580c", "#7c3aed", "#0891b2"];
 
-export function createSession(boardId: string, name?: string): SessionInfo {
+export function createSession(boardId: string, name: string, avatar = ""): SessionInfo {
   const db = getDb();
   const id = nanoid();
   const now = Date.now();
   const color = SESSION_COLORS[Math.floor(Math.random() * SESSION_COLORS.length)];
-  const finalName = name?.trim() || `Ospite ${Math.floor(1000 + Math.random() * 9000)}`;
+  const finalName = name.trim();
 
   db.prepare(
-    "INSERT INTO sessions (id, board_id, name, color, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)"
-  ).run(id, boardId, finalName, color, now, now);
+    "INSERT INTO sessions (id, board_id, name, avatar, color, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).run(id, boardId, finalName, avatar, color, now, now);
 
-  return { id, boardId, name: finalName, color, lastSeenAt: now };
+  return { id, boardId, name: finalName, avatar, color, lastSeenAt: now };
 }
 
-export function touchSession(id: string): SessionInfo | null {
+export function touchSession(
+  id: string,
+  updates: { name?: string; avatar?: string } = {}
+): SessionInfo | null {
   const db = getDb();
   const now = Date.now();
-  const result = db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id = ?").run(now, id);
+
+  const sets = ["last_seen_at = ?"];
+  const values: (string | number)[] = [now];
+  if (updates.name !== undefined) {
+    sets.push("name = ?");
+    values.push(updates.name);
+  }
+  if (updates.avatar !== undefined) {
+    sets.push("avatar = ?");
+    values.push(updates.avatar);
+  }
+  values.push(id);
+
+  const result = db.prepare(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`).run(...values);
   if (Number(result.changes) === 0) return null;
 
   const row = db
-    .prepare("SELECT id, board_id, name, color, last_seen_at FROM sessions WHERE id = ?")
+    .prepare("SELECT id, board_id, name, avatar, color, last_seen_at FROM sessions WHERE id = ?")
     .get(id) as Row;
   return {
     id: String(row.id),
     boardId: String(row.board_id),
     name: String(row.name),
+    avatar: String(row.avatar),
     color: String(row.color),
     lastSeenAt: Number(row.last_seen_at),
   };
@@ -520,7 +544,7 @@ export function listActiveSessions(boardId: string, ttlMs = 60_000): SessionInfo
 
   const rows = db
     .prepare(
-      "SELECT id, board_id, name, color, last_seen_at FROM sessions WHERE board_id = ? ORDER BY created_at ASC"
+      "SELECT id, board_id, name, avatar, color, last_seen_at FROM sessions WHERE board_id = ? ORDER BY created_at ASC"
     )
     .all(boardId) as Row[];
 
@@ -528,6 +552,7 @@ export function listActiveSessions(boardId: string, ttlMs = 60_000): SessionInfo
     id: String(r.id),
     boardId: String(r.board_id),
     name: String(r.name),
+    avatar: String(r.avatar),
     color: String(r.color),
     lastSeenAt: Number(r.last_seen_at),
   }));

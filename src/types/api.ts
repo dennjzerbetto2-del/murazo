@@ -23,6 +23,8 @@ export interface SessionInfo {
   id: string;
   boardId: string;
   name: string;
+  /** Emoji scelta dall'utente; stringa vuota = iniziali. */
+  avatar: string;
   color: string;
   lastSeenAt: number;
 }
