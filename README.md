@@ -15,6 +15,7 @@ Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, R
 - **Immagini**: upload, incolla dagli appunti (`Ctrl/Cmd + V`), copia negli appunti (`Ctrl/Cmd + C`), ridimensionamento e spostamento.
 - **Presenza**: elenco delle sessioni attive sulla board con avatar e heartbeat.
 - **Selezione multipla** con trasformazione, riordino dei livelli, eliminazione con `Delete`/`Backspace`.
+- **Esportazione** della board in SVG (vettoriale) e PDF (una pagina, con immagini incluse) dal menu in alto.
 
 > Nota: gli elementi, l'ordine e il titolo sono sincronizzati in tempo reale; le modifiche concorrenti sullo stesso elemento sono risolte con last-write-wins. La viewport (pan/zoom) resta locale a ogni utente. La presenza è indicata tramite sessioni con heartbeat; i cursori live non sono ancora implementati.
 
