@@ -1,4 +1,4 @@
-import type { BoardDetail, BoardSummary, SessionInfo } from "@/types/api";
+import type { BoardDetail, BoardSummary, CreatedSession, SessionInfo } from "@/types/api";
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -61,32 +61,39 @@ export async function createSession(
   boardId: string,
   name: string,
   avatar: string
-): Promise<SessionInfo> {
+): Promise<CreatedSession> {
   const res = await fetch(`/api/boards/${boardId}/sessions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, avatar }),
   });
-  return json<SessionInfo>(res);
+  return json<CreatedSession>(res);
 }
 
 export async function renameSession(
   sessionId: string,
+  token: string,
   name: string,
   avatar: string
 ): Promise<SessionInfo> {
   const res = await fetch(`/api/sessions/${sessionId}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: JSON.stringify({ name, avatar }),
   });
   return json<SessionInfo>(res);
 }
 
-export async function heartbeatSession(sessionId: string): Promise<void> {
-  await fetch(`/api/sessions/${sessionId}`, { method: "PATCH" });
+export async function heartbeatSession(sessionId: string, token: string): Promise<void> {
+  await fetch(`/api/sessions/${sessionId}`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}` },
+  });
 }
 
-export async function leaveSession(sessionId: string): Promise<void> {
-  await fetch(`/api/sessions/${sessionId}`, { method: "DELETE" });
+export async function leaveSession(sessionId: string, token: string): Promise<void> {
+  await fetch(`/api/sessions/${sessionId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
 }

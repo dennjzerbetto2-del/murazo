@@ -64,7 +64,8 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   const [loadedBoardId, setLoadedBoardId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const sessionIdRef = useRef<string | null>(null);
+  /** Id pubblico e token privato della sessione corrente. */
+  const sessionRef = useRef<{ id: string; token: string } | null>(null);
   const boardRevRef = useRef(0);
   const [profile, setProfile] = useState<StoredProfile>(() => readStoredProfile());
   const profileRef = useRef<StoredProfile>(profile);
@@ -85,12 +86,12 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
     profileRef.current = stored;
     setProfile(stored);
 
-    const current = sessionIdRef.current;
+    const current = sessionRef.current;
     if (!current) return;
     setSessions((prev) =>
-      prev.map((s) => (s.id === current ? { ...s, name: stored.name, avatar: stored.avatar } : s))
+      prev.map((s) => (s.id === current.id ? { ...s, name: stored.name, avatar: stored.avatar } : s))
     );
-    void renameSession(current, stored.name, stored.avatar).catch(() => {});
+    void renameSession(current.id, current.token, stored.name, stored.avatar).catch(() => {});
   };
 
   /* ----------------------------- caricamento ----------------------------- */
@@ -176,13 +177,13 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
 
     (async () => {
       try {
-        const session = await createSession(boardId, currentProfile.name, currentProfile.avatar);
+        const created = await createSession(boardId, currentProfile.name, currentProfile.avatar);
         if (cancelled) {
-          void leaveSession(session.id);
+          void leaveSession(created.session.id, created.token);
           return;
         }
-        sessionIdRef.current = session.id;
-        setSessionId(session.id);
+        sessionRef.current = { id: created.session.id, token: created.token };
+        setSessionId(created.session.id);
         await refresh();
       } catch {
         /* presenza non disponibile: la board resta usabile */
@@ -190,15 +191,15 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
     })();
 
     const heartbeat = setInterval(() => {
-      const current = sessionIdRef.current;
-      if (current) void heartbeatSession(current).catch(() => {});
+      const current = sessionRef.current;
+      if (current) void heartbeatSession(current.id, current.token).catch(() => {});
     }, HEARTBEAT_MS);
 
     const poll = setInterval(() => void refresh(), SESSIONS_POLL_MS);
 
     const leave = () => {
-      const current = sessionIdRef.current;
-      if (current) void leaveSession(current).catch(() => {});
+      const current = sessionRef.current;
+      if (current) void leaveSession(current.id, current.token).catch(() => {});
     };
     window.addEventListener("beforeunload", leave);
 
@@ -208,7 +209,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
       clearInterval(poll);
       window.removeEventListener("beforeunload", leave);
       leave();
-      sessionIdRef.current = null;
+      sessionRef.current = null;
     };
   }, [status, boardId, hasName]);
 
