@@ -1,4 +1,5 @@
 import type { CanvasElement } from "@/types";
+import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { createTemplate, getBoard, listTemplates } from "@/lib/db";
 
 function isCanvasElement(value: unknown): value is CanvasElement {
@@ -14,6 +15,11 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+  const invalidType = jsonContentTypeRejection(request);
+  if (invalidType) return invalidType;
+
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object") {
     return Response.json({ error: "Payload non valido" }, { status: 400 });

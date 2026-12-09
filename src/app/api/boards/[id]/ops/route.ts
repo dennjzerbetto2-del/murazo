@@ -1,3 +1,4 @@
+import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { applyBoardOps } from "@/lib/db";
 import { publishBoardEvent } from "@/lib/board-events";
 import type { CanvasElement } from "@/types";
@@ -45,6 +46,11 @@ function isBoardOp(value: unknown): value is BoardOp {
 }
 
 export async function POST(request: Request, { params }: Ctx) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+  const invalidType = jsonContentTypeRejection(request);
+  if (invalidType) return invalidType;
+
   const { id } = await params;
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object") {

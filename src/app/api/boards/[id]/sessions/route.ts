@@ -1,3 +1,4 @@
+import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { boardExists, createSession, listActiveSessions } from "@/lib/db";
 import { normalizeAvatar, normalizeName } from "@/lib/session-profile";
 
@@ -13,6 +14,11 @@ export async function GET(request: Request, { params }: Ctx) {
 }
 
 export async function POST(request: Request, { params }: Ctx) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+  const invalidType = jsonContentTypeRejection(request);
+  if (invalidType) return invalidType;
+
   const { id } = await params;
   if (!boardExists(id)) {
     return Response.json({ error: "Board non trovata" }, { status: 404 });

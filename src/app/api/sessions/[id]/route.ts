@@ -1,3 +1,4 @@
+import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { deleteSession, touchSession } from "@/lib/db";
 import { normalizeAvatar, normalizeName } from "@/lib/session-profile";
 
@@ -5,6 +6,11 @@ type Ctx = { params: Promise<{ id: string }> };
 
 /** Heartbeat della sessione e, se presenti, aggiornamento di nome e avatar. */
 export async function PATCH(request: Request, { params }: Ctx) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+  const invalidType = jsonContentTypeRejection(request);
+  if (invalidType) return invalidType;
+
   const { id } = await params;
 
   const body = await request.json().catch(() => ({}));
@@ -27,7 +33,10 @@ export async function PATCH(request: Request, { params }: Ctx) {
 }
 
 /** Uscita dalla board. */
-export async function DELETE(_request: Request, { params }: Ctx) {
+export async function DELETE(request: Request, { params }: Ctx) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+
   const { id } = await params;
   deleteSession(id);
   return Response.json({ ok: true });

@@ -1,4 +1,5 @@
 import { nanoid } from "nanoid";
+import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { boardExists, createBoard, createBoardFromTemplate, getBoard, listBoards } from "@/lib/db";
 
 export async function GET(request: Request) {
@@ -8,6 +9,11 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+  const invalidType = jsonContentTypeRejection(request);
+  if (invalidType) return invalidType;
+
   const body = await request.json().catch(() => ({}));
   const rawId = typeof body?.id === "string" ? body.id.trim() : "";
   const id = rawId || nanoid();
