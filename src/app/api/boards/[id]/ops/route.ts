@@ -1,29 +1,13 @@
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { applyBoardOps } from "@/lib/db";
-import { isSafeImageSource } from "@/lib/image-source";
+import { isCanvasElement } from "@/lib/element-validation";
 import { publishBoardEvent } from "@/lib/board-events";
-import type { CanvasElement } from "@/types";
 import type { BoardOp, BoardOpsResponse } from "@/types/sync";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-const ELEMENT_TYPES = new Set(["sticky", "rect", "ellipse", "line", "frame", "image", "text"]);
 const MAX_OPS = 500;
 const MAX_ORDER = 5000;
-
-function isElement(value: unknown): value is CanvasElement {
-  if (!value || typeof value !== "object") return false;
-  const el = value as Record<string, unknown>;
-  return (
-    typeof el.id === "string" &&
-    el.id.length > 0 &&
-    typeof el.type === "string" &&
-    ELEMENT_TYPES.has(el.type) &&
-    Number.isFinite(el.x) &&
-    Number.isFinite(el.y) &&
-    (el.type !== "image" || isSafeImageSource(el.src))
-  );
-}
 
 function isBoardOp(value: unknown): value is BoardOp {
   if (!value || typeof value !== "object") return false;
@@ -31,7 +15,7 @@ function isBoardOp(value: unknown): value is BoardOp {
 
   switch (op.kind) {
     case "upsert":
-      return isElement(op.element);
+      return isCanvasElement(op.element);
     case "delete":
       return typeof op.id === "string" && op.id.length > 0;
     case "order":

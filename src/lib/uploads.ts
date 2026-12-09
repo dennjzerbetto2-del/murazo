@@ -29,6 +29,44 @@ const MIME_BY_EXT: Record<string, string> = {
 
 const SAFE_ID = /^[A-Za-z0-9_-]{8,64}\.(png|jpe?g|webp|gif|avif)$/;
 
+/**
+ * Legge il body senza superare `maxBytes`.
+ *
+ * `Content-Length` può mancare (richieste chunked) o mentire, quindi il limite
+ * va applicato mentre lo stream viene consumato: altrimenti un client può far
+ * allocare in memoria un body arbitrariamente grande.
+ */
+export async function readRequestBodyWithLimit(
+  request: Request,
+  maxBytes: number
+): Promise<Buffer | null> {
+  const stream = request.body;
+  if (!stream) return Buffer.alloc(0);
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return Buffer.concat(chunks, total);
+}
+
 /** Salva un'immagine su disco e restituisce l'URL pubblico. */
 export function saveImageUpload(data: Buffer, contentType: string): string | null {
   const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";

@@ -1,5 +1,5 @@
 import { crossOriginRejection } from "@/lib/api-security";
-import { MAX_UPLOAD_BYTES, saveImageUpload } from "@/lib/uploads";
+import { MAX_UPLOAD_BYTES, readRequestBodyWithLimit, saveImageUpload } from "@/lib/uploads";
 
 export async function POST(request: Request) {
   const csrf = crossOriginRejection(request);
@@ -11,7 +11,11 @@ export async function POST(request: Request) {
     return Response.json({ error: "Immagine troppo grande" }, { status: 413 });
   }
 
-  const data = Buffer.from(await request.arrayBuffer());
+  const data = await readRequestBodyWithLimit(request, MAX_UPLOAD_BYTES);
+  if (!data) {
+    return Response.json({ error: "Immagine troppo grande" }, { status: 413 });
+  }
+
   const url = saveImageUpload(data, contentType);
   if (!url) {
     return Response.json(
