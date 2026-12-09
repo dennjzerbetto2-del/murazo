@@ -29,6 +29,17 @@ export interface SessionInfo {
   lastSeenAt: number;
 }
 
+/**
+ * Risposta alla creazione di una sessione.
+ *
+ * `token` è la credenziale privata: va conservata dal client e inviata come
+ * `Authorization: Bearer <token>` per heartbeat, rinomina e uscita.
+ */
+export interface CreatedSession {
+  session: SessionInfo;
+  token: string;
+}
+
 export interface TemplateSummary {
   id: string;
   title: string;

@@ -3,9 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { nanoid } from "nanoid";
 import type { CanvasElement } from "@/types";
-import type { BoardDetail, BoardSummary, SessionInfo, TemplateDetail, TemplateSummary } from "@/types/api";
+import type { BoardDetail, BoardSummary, CreatedSession, SessionInfo, TemplateDetail, TemplateSummary } from "@/types/api";
 import type { BoardEvent, BoardOp } from "@/types/sync";
 import { instantiateTemplateAt } from "@/lib/template-elements";
+import { createSessionToken, hashSessionToken, sessionTokenMatches } from "@/lib/session-token";
 
 const DB_PATH = process.env.MURAZO_DB ?? path.join(process.cwd(), "data", "murazo.db");
 
@@ -41,6 +42,7 @@ function ensureSchema(db: DatabaseSync) {
       name         TEXT NOT NULL,
       avatar       TEXT NOT NULL DEFAULT '',
       color        TEXT NOT NULL,
+      token_hash   TEXT NOT NULL DEFAULT '',
       created_at   INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL
     );
@@ -77,6 +79,11 @@ function ensureSchema(db: DatabaseSync) {
   const sessionColumns = db.prepare("PRAGMA table_info(sessions)").all() as Row[];
   if (!sessionColumns.some((column) => String(column.name) === "avatar")) {
     db.exec("ALTER TABLE sessions ADD COLUMN avatar TEXT NOT NULL DEFAULT ''");
+  }
+  // migrazione per le sessioni create prima dell'introduzione del token privato:
+  // restano valide per la presenza ma non possono più essere modificate.
+  if (!sessionColumns.some((column) => String(column.name) === "token_hash")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN token_hash TEXT NOT NULL DEFAULT ''");
   }
 }
 
@@ -497,25 +504,37 @@ export function listBoardOps(boardId: string, since: number, limit?: number): Bo
 
 const SESSION_COLORS = ["#2563eb", "#16a34a", "#db2777", "#ea580c", "#7c3aed", "#0891b2"];
 
-export function createSession(boardId: string, name: string, avatar = ""): SessionInfo {
+export function createSession(boardId: string, name: string, avatar = ""): CreatedSession {
   const db = getDb();
   const id = nanoid();
+  const token = createSessionToken();
   const now = Date.now();
   const color = SESSION_COLORS[Math.floor(Math.random() * SESSION_COLORS.length)];
   const finalName = name.trim();
 
   db.prepare(
-    "INSERT INTO sessions (id, board_id, name, avatar, color, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-  ).run(id, boardId, finalName, avatar, color, now, now);
+    "INSERT INTO sessions (id, board_id, name, avatar, color, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run(id, boardId, finalName, avatar, color, hashSessionToken(token), now, now);
 
-  return { id, boardId, name: finalName, avatar, color, lastSeenAt: now };
+  return {
+    session: { id, boardId, name: finalName, avatar, color, lastSeenAt: now },
+    token,
+  };
 }
 
+/**
+ * Aggiorna una sessione solo se il token corrisponde a quello consegnato alla
+ * creazione. Id e token mancanti o non validi restituiscono `null`.
+ */
 export function touchSession(
   id: string,
+  token: string,
   updates: { name?: string; avatar?: string } = {}
 ): SessionInfo | null {
   const db = getDb();
+  const owned = db.prepare("SELECT token_hash FROM sessions WHERE id = ?").get(id) as Row | undefined;
+  if (!owned || !sessionTokenMatches(String(owned.token_hash), token)) return null;
+
   const now = Date.now();
 
   const sets = ["last_seen_at = ?"];
@@ -567,7 +586,12 @@ export function listActiveSessions(boardId: string, ttlMs = 60_000): SessionInfo
   }));
 }
 
-export function deleteSession(id: string): boolean {
-  const result = getDb().prepare("DELETE FROM sessions WHERE id = ?").run(id);
+/** Elimina una sessione solo se il token corrisponde a quello del proprietario. */
+export function deleteSession(id: string, token: string): boolean {
+  const db = getDb();
+  const owned = db.prepare("SELECT token_hash FROM sessions WHERE id = ?").get(id) as Row | undefined;
+  if (!owned || !sessionTokenMatches(String(owned.token_hash), token)) return false;
+
+  const result = db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
   return Number(result.changes) > 0;
 }

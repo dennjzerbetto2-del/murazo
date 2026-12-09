@@ -1,6 +1,7 @@
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { deleteSession, touchSession } from "@/lib/db";
 import { normalizeAvatar, normalizeName } from "@/lib/session-profile";
+import { sessionTokenFromRequest } from "@/lib/session-token";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -12,6 +13,7 @@ export async function PATCH(request: Request, { params }: Ctx) {
   if (invalidType) return invalidType;
 
   const { id } = await params;
+  const token = sessionTokenFromRequest(request);
 
   const body = await request.json().catch(() => ({}));
   const updates: { name?: string; avatar?: string } = {};
@@ -27,7 +29,7 @@ export async function PATCH(request: Request, { params }: Ctx) {
     updates.avatar = normalizeAvatar(body.avatar);
   }
 
-  const session = touchSession(id, updates);
+  const session = touchSession(id, token, updates);
   if (!session) return Response.json({ error: "Sessione non trovata" }, { status: 404 });
   return Response.json(session);
 }
@@ -38,6 +40,7 @@ export async function DELETE(request: Request, { params }: Ctx) {
   if (csrf) return csrf;
 
   const { id } = await params;
-  deleteSession(id);
+  const token = sessionTokenFromRequest(request);
+  deleteSession(id, token);
   return Response.json({ ok: true });
 }
