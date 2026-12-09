@@ -36,7 +36,7 @@ export function elementsBounds(elements: CanvasElement[]): ElementsBounds {
 
   for (const el of elements) {
     if (el.type === "line") {
-      if (el.points.length >= 4) {
+      if (Array.isArray(el.points) && el.points.length >= 4) {
         const { p0, p1 } = lineEndpoints(el, map);
         include(p0.x, p0.y);
         include(p1.x, p1.y);
@@ -64,13 +64,14 @@ function translateElement(
   if (el.type === "line") {
     const startId = el.startId ? idMap.get(el.startId) : undefined;
     const endId = el.endId ? idMap.get(el.endId) : undefined;
+    const points =
+      Array.isArray(el.points) && el.points.length >= 4
+        ? el.points
+        : [el.x, el.y, el.x, el.y];
     return {
       ...el,
       id,
-      points:
-        el.points.length >= 2
-          ? el.points.map((value, index) => value + (index % 2 === 0 ? dx : dy))
-          : el.points,
+      points: points.map((value, index) => value + (index % 2 === 0 ? dx : dy)),
       startId,
       endId,
       startAnchor: startId ? el.startAnchor : undefined,

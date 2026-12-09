@@ -1,16 +1,30 @@
 import type { CanvasElement, LineElement, Point } from "@/types";
 
+/**
+ * Coordinate della linea, con fallback per dati storici privi di `points`:
+ * un elemento malformato non deve far crashare il canvas.
+ */
+function linePoints(l: LineElement): [number, number, number, number] {
+  const points = Array.isArray(l.points) ? l.points : [];
+  const valid = points.length >= 4 && points.every((value) => Number.isFinite(value));
+  return valid ? [points[0], points[1], points[2], points[3]] : [l.x, l.y, l.x, l.y];
+}
+
 /** Centro geometrico di un elemento (per le linee, punto medio degli estremi). */
 export function shapeCenter(el: CanvasElement): Point {
   if (el.type === "line") {
-    return { x: (el.points[0] + el.points[2]) / 2, y: (el.points[1] + el.points[3]) / 2 };
+    const [x0, y0, x1, y1] = linePoints(el);
+    return { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
   }
   return { x: el.x + el.width / 2, y: el.y + el.height / 2 };
 }
 
 /** Punto sul bordo della forma lungo la direzione verso `toward`. */
 export function borderPoint(el: CanvasElement, toward: Point): Point {
-  if (el.type === "line") return { x: el.points[2], y: el.points[3] };
+  if (el.type === "line") {
+    const [, , x1, y1] = linePoints(el);
+    return { x: x1, y: y1 };
+  }
   const c = shapeCenter(el);
   const dx = toward.x - c.x;
   const dy = toward.y - c.y;
@@ -36,8 +50,9 @@ export function lineEndpoints(
   l: LineElement,
   elements: Record<string, CanvasElement>
 ): { p0: Point; p1: Point } {
-  let p0: Point = { x: l.points[0], y: l.points[1] };
-  let p1: Point = { x: l.points[2], y: l.points[3] };
+  const [x0, y0, x1, y1] = linePoints(l);
+  let p0: Point = { x: x0, y: y0 };
+  let p1: Point = { x: x1, y: y1 };
   const s = l.startId ? elements[l.startId] : undefined;
   const e = l.endId ? elements[l.endId] : undefined;
 

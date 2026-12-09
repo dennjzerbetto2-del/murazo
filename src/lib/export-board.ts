@@ -48,6 +48,11 @@ function escapeXml(value: string): string {
     .replace(/'/g, "&apos;");
 }
 
+/** Id del clipPath SVG: l'id dell'elemento non va mai interpolato grezzo. */
+function clipId(id: string): string {
+  return `clip-${escapeXml(id)}`;
+}
+
 /**
  * Converte `rgba(...)`/`rgb(...)` in `fill`/`stroke` + opacità, per una resa
  * corretta anche nei lettori SVG meno recenti (la board usa fill trasparenti).
@@ -340,7 +345,7 @@ function renderElement(
       `<g>` +
       `<rect x="${fmt(img.x)}" y="${fmt(img.y)}" width="${fmt(img.width)}" height="${fmt(img.height)}" rx="4" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>` +
       (data
-        ? `<g clip-path="url(#clip-${img.id})"><image x="${fmt(img.x)}" y="${fmt(img.y)}" width="${fmt(img.width)}" height="${fmt(img.height)}" preserveAspectRatio="none" xlink:href="${escapeXml(data)}"/></g>`
+        ? `<g clip-path="url(#${clipId(img.id)})"><image x="${fmt(img.x)}" y="${fmt(img.y)}" width="${fmt(img.width)}" height="${fmt(img.height)}" preserveAspectRatio="none" xlink:href="${escapeXml(data)}"/></g>`
         : "") +
       `</g>`
     );
@@ -439,7 +444,7 @@ export async function buildBoardSvg(
     .filter((el): el is ImageElement => el.type === "image")
     .map(
       (el) =>
-        `<clipPath id="clip-${el.id}"><rect x="${fmt(el.x)}" y="${fmt(el.y)}" width="${fmt(el.width)}" height="${fmt(el.height)}" rx="4"/></clipPath>`
+        `<clipPath id="${clipId(el.id)}"><rect x="${fmt(el.x)}" y="${fmt(el.y)}" width="${fmt(el.width)}" height="${fmt(el.height)}" rx="4"/></clipPath>`
     )
     .join("");
 
