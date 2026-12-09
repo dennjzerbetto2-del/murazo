@@ -2,7 +2,7 @@
 
 import { nanoid } from "nanoid";
 import { useBoardStore } from "@/store/useBoardStore";
-import type { BoardEvent, BoardOp, BoardOpsRequest, BoardOpsResponse } from "@/types/sync";
+import type { BoardEvent, BoardEventOp, BoardOp, BoardOpsRequest, BoardOpsResponse } from "@/types/sync";
 
 const FLUSH_DELAY_MS = 80;
 const MAX_BATCH = 200;
@@ -31,7 +31,7 @@ function keyOf(op: BoardOp): string {
   }
 }
 
-function applyOp(op: BoardOp): void {
+function applyOp(op: BoardEventOp): void {
   const state = useBoardStore.getState();
   switch (op.kind) {
     case "upsert":
@@ -45,6 +45,9 @@ function applyOp(op: BoardOp): void {
       break;
     case "title":
       state.applyRemoteTitle(op.title);
+      break;
+    case "reset":
+      state.applyRemoteReset({ elements: op.elements, order: op.order, title: op.title });
       break;
   }
 }
@@ -193,15 +196,36 @@ export function startBoardSync(boardId: string, since: number): () => void {
       } catch {
         return;
       }
-      if (!event || typeof event.seq !== "number" || event.seq <= lastSeq) return;
+      if (!event || typeof event.seq !== "number") return;
+
+      const op = event.op;
+
+      // Snapshot del server: sostituisce lo stato e riapplica sopra le
+      // modifiche locali non ancora confermate.
+      if (op.kind === "reset") {
+        lastSeq = Math.max(lastSeq, event.seq);
+        // lo snapshot è autoritativo fino a questo seq: gli eventi precedenti
+        // non devono più essere riapplicati dopo la conferma di un batch
+        lastEvent.clear();
+        applyingRemote = true;
+        try {
+          applyOp(op);
+          for (const local of pending.values()) applyOp(local);
+        } finally {
+          applyingRemote = false;
+        }
+        return;
+      }
+
+      if (event.seq <= lastSeq) return;
 
       lastSeq = event.seq;
-      const key = keyOf(event.op);
+      const key = keyOf(op);
       lastEvent.set(key, event);
 
       applyingRemote = true;
       try {
-        applyOp(event.op);
+        applyOp(op);
         if (event.clientId === SERVER_CLIENT_ID) {
           // il server ha rifiutato un upsert: la cancellazione è autoritativa
           pending.delete(key);

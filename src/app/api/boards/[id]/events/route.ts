@@ -1,13 +1,60 @@
-import { boardExists, listBoardOps } from "@/lib/db";
+import { boardExists, getBoard, getBoardRev, listBoardOps } from "@/lib/db";
 import { subscribeBoard } from "@/lib/board-events";
+import type { BoardDetail } from "@/types/api";
 import type { BoardEvent } from "@/types/sync";
 
 type Ctx = { params: Promise<{ id: string }> };
 
 const encoder = new TextEncoder();
 
+/**
+ * Oltre questo numero di operazioni il replay viene sostituito da uno
+ * snapshot dello stato corrente: il costo della connessione resta limitato
+ * dal contenuto attuale della board, non dalla lunghezza dell'op log.
+ */
+const MAX_REPLAY_EVENTS = 500;
+
+/**
+ * Byte in coda oltre i quali il client è considerato troppo lento: la
+ * connessione viene chiusa invece di accumulare eventi in memoria. Il client
+ * SSE si riconnette da solo e riparte da uno snapshot.
+ */
+const MAX_QUEUED_BYTES = 4_000_000;
+const QUEUE_HIGH_WATER_MARK = 64 * 1024;
+
+const SERVER_CLIENT_ID = "__server__";
+
 function formatEvent(event: BoardEvent): Uint8Array {
   return encoder.encode(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
+}
+
+/**
+ * Compatta il replay tenendo solo l'ultima operazione per elemento e l'ultima
+ * per titolo e ordine.
+ *
+ * Serve anche a non riesumare contenuti cancellati: se un elemento è stato
+ * creato e poi eliminato durante la disconnessione, l'upsert con il suo
+ * contenuto viene scartato e resta solo la cancellazione.
+ */
+function compactReplay(events: BoardEvent[]): BoardEvent[] {
+  const latestElement = new Map<string, BoardEvent>();
+  let latestTitle: BoardEvent | null = null;
+  let latestOrder: BoardEvent | null = null;
+
+  for (const event of events) {
+    const { op } = event;
+    if (op.kind === "upsert") latestElement.set(op.element.id, event);
+    else if (op.kind === "delete") latestElement.set(op.id, event);
+    else if (op.kind === "title") latestTitle = event;
+    else if (op.kind === "order") latestOrder = event;
+  }
+
+  const keep = new Set<number>();
+  for (const event of latestElement.values()) keep.add(event.seq);
+  if (latestTitle) keep.add(latestTitle.seq);
+  if (latestOrder) keep.add(latestOrder.seq);
+
+  return events.filter((event) => keep.has(event.seq));
 }
 
 export async function GET(request: Request, { params }: Ctx) {
@@ -29,74 +76,107 @@ export async function GET(request: Request, { params }: Ctx) {
   let cleanup: () => void = () => {};
   let onAbort: (() => void) | null = null;
 
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      let closed = false;
-      let ping: ReturnType<typeof setInterval> | null = null;
-      let unsubscribe: (() => void) | null = null;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        let closed = false;
+        let ping: ReturnType<typeof setInterval> | null = null;
+        let unsubscribe: (() => void) | null = null;
 
-      const close = () => {
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          if (ping) clearInterval(ping);
+          unsubscribe?.();
+          if (onAbort) request.signal.removeEventListener("abort", onAbort);
+          try {
+            controller.close();
+          } catch {
+            /* già chiuso */
+          }
+        };
+        cleanup = close;
+
+        /** Accoda un chunk rispettando la backpressure del consumatore. */
+        const enqueue = (chunk: Uint8Array) => {
+          if (closed) return;
+          const desired = controller.desiredSize;
+          if (desired !== null && desired <= -MAX_QUEUED_BYTES) {
+            // il client non sta leggendo: si chiude, si riconnetterà
+            close();
+            return;
+          }
+          try {
+            controller.enqueue(chunk);
+          } catch {
+            close();
+          }
+        };
+
+        let lastSent = since;
+        const send = (event: BoardEvent) => {
+          if (closed || event.op.kind === "reset" || event.seq <= lastSent) return;
+          lastSent = event.seq;
+          enqueue(formatEvent(event));
+        };
+
+        const sendReset = (board: BoardDetail) => {
+          if (closed) return;
+          const event: BoardEvent = {
+            seq: board.rev,
+            clientId: SERVER_CLIENT_ID,
+            op: {
+              kind: "reset",
+              elements: board.elements,
+              order: board.elements.map((el) => el.id),
+              title: board.title,
+            },
+          };
+          lastSent = Math.max(lastSent, board.rev);
+          enqueue(formatEvent(event));
+        };
+
+        // iscrizione prima del replay: nessun evento può cadere nel vuoto
+        let live = false;
+        const buffered: BoardEvent[] = [];
+        unsubscribe = subscribeBoard(id, (event) => {
+          if (live) send(event);
+          else buffered.push(event);
+        });
+
+        // Si leggono al massimo MAX_REPLAY_EVENTS + 1 righe: la sentinella in
+        // più dice se il client è troppo indietro. Se lo è, o se dichiara un
+        // `since` più avanti del server, si manda uno snapshot.
+        const replay = listBoardOps(id, since, MAX_REPLAY_EVENTS + 1);
+        if (replay.length > MAX_REPLAY_EVENTS || since > getBoardRev(id)) {
+          const board = getBoard(id);
+          if (board) sendReset(board);
+        } else {
+          for (const event of compactReplay(replay)) send(event);
+        }
+
+        live = true;
+        buffered.sort((a, b) => a.seq - b.seq).forEach(send);
+
         if (closed) return;
-        closed = true;
-        if (ping) clearInterval(ping);
-        unsubscribe?.();
-        if (onAbort) request.signal.removeEventListener("abort", onAbort);
-        try {
-          controller.close();
-        } catch {
-          /* già chiuso */
-        }
-      };
-      cleanup = close;
 
-      let lastSent = since;
-      const send = (event: BoardEvent) => {
-        if (closed || event.seq <= lastSent) return;
-        lastSent = event.seq;
-        try {
-          controller.enqueue(formatEvent(event));
-        } catch {
-          close();
-        }
-      };
+        enqueue(encoder.encode(": connected\n\n"));
 
-      // iscrizione prima del replay: nessun evento può cadere nel vuoto
-      let live = false;
-      const buffered: BoardEvent[] = [];
-      unsubscribe = subscribeBoard(id, (event) => {
-        if (live) send(event);
-        else buffered.push(event);
-      });
+        ping = setInterval(() => {
+          if (closed) return;
+          enqueue(encoder.encode(": ping\n\n"));
+        }, 15_000);
 
-      for (const event of listBoardOps(id, since)) send(event);
-      live = true;
-      buffered.sort((a, b) => a.seq - b.seq).forEach(send);
-
-      if (closed) return;
-
-      try {
-        controller.enqueue(encoder.encode(": connected\n\n"));
-      } catch {
-        /* client già disconnesso */
-      }
-
-      ping = setInterval(() => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(": ping\n\n"));
-        } catch {
-          close();
-        }
-      }, 15_000);
-
-      onAbort = () => close();
-      if (request.signal.aborted) close();
-      else request.signal.addEventListener("abort", onAbort);
+        onAbort = () => close();
+        if (request.signal.aborted) close();
+        else request.signal.addEventListener("abort", onAbort);
+      },
+      cancel() {
+        cleanup();
+      },
     },
-    cancel() {
-      cleanup();
-    },
-  });
+    { highWaterMark: QUEUE_HIGH_WATER_MARK, size: (chunk) => chunk.byteLength }
+  );
 
   return new Response(stream, {
     headers: {
