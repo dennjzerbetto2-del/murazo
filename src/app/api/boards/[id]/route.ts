@@ -1,4 +1,5 @@
 import type { CanvasElement } from "@/types";
+import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { deleteBoard, getBoard, saveBoard } from "@/lib/db";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -11,6 +12,11 @@ export async function GET(_request: Request, { params }: Ctx) {
 }
 
 export async function PUT(request: Request, { params }: Ctx) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+  const invalidType = jsonContentTypeRejection(request);
+  if (invalidType) return invalidType;
+
   const { id } = await params;
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object") {
@@ -37,7 +43,10 @@ export async function PUT(request: Request, { params }: Ctx) {
   return Response.json({ ok: true, updatedAt: saved.updatedAt });
 }
 
-export async function DELETE(_request: Request, { params }: Ctx) {
+export async function DELETE(request: Request, { params }: Ctx) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+
   const { id } = await params;
   const removed = deleteBoard(id);
   if (!removed) return Response.json({ error: "Board non trovata" }, { status: 404 });

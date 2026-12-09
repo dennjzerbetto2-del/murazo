@@ -1,3 +1,4 @@
+import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { deleteTemplate, getTemplate, renameTemplate } from "@/lib/db";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -10,6 +11,11 @@ export async function GET(_request: Request, { params }: Ctx) {
 }
 
 export async function PATCH(request: Request, { params }: Ctx) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+  const invalidType = jsonContentTypeRejection(request);
+  if (invalidType) return invalidType;
+
   const { id } = await params;
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object" || typeof body.title !== "string") {
@@ -21,7 +27,10 @@ export async function PATCH(request: Request, { params }: Ctx) {
   return Response.json(template);
 }
 
-export async function DELETE(_request: Request, { params }: Ctx) {
+export async function DELETE(request: Request, { params }: Ctx) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+
   const { id } = await params;
   const removed = deleteTemplate(id);
   if (!removed) return Response.json({ error: "Template non trovato" }, { status: 404 });

@@ -1,6 +1,10 @@
+import { crossOriginRejection } from "@/lib/api-security";
 import { MAX_UPLOAD_BYTES, saveImageUpload } from "@/lib/uploads";
 
 export async function POST(request: Request) {
+  const csrf = crossOriginRejection(request);
+  if (csrf) return csrf;
+
   const contentType = request.headers.get("content-type") ?? "";
   const length = Number(request.headers.get("content-length") ?? 0);
   if (length > MAX_UPLOAD_BYTES) {
