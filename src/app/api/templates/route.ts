@@ -1,11 +1,16 @@
 import type { CanvasElement } from "@/types";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { createTemplate, getBoard, listTemplates } from "@/lib/db";
+import { isSafeImageSource } from "@/lib/image-source";
 
 function isCanvasElement(value: unknown): value is CanvasElement {
   if (!value || typeof value !== "object") return false;
-  const record = value as { id?: unknown; type?: unknown };
-  return typeof record.id === "string" && typeof record.type === "string";
+  const record = value as { id?: unknown; type?: unknown; src?: unknown };
+  return (
+    typeof record.id === "string" &&
+    typeof record.type === "string" &&
+    (record.type !== "image" || isSafeImageSource(record.src))
+  );
 }
 
 export async function GET(request: Request) {
@@ -40,6 +45,11 @@ export async function POST(request: Request) {
     elements = body.elements as CanvasElement[];
   } else {
     return Response.json({ error: "Elementi mancanti" }, { status: 400 });
+  }
+
+  // vale anche per gli elementi letti da una board (dati storici compresi)
+  if (!elements.every(isCanvasElement)) {
+    return Response.json({ error: "Elementi non validi" }, { status: 400 });
   }
 
   const title =

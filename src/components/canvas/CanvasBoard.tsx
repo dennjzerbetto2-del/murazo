@@ -4,6 +4,7 @@ import { Fragment, useRef, useState, useEffect, useCallback } from "react";
 import { Stage, Layer, Rect, Ellipse, Circle, Line, Group, Text, Transformer, Image as KonvaImage } from "react-konva";
 import type Konva from "konva";
 import { useBoardStore, ELEMENT_DEFAULTS } from "@/store/useBoardStore";
+import { isSafeImageSource } from "@/lib/image-source";
 import { copyImagesToClipboard, readImageDimensions, uploadImageFile } from "@/lib/images-client";
 import { borderPoint, lineEndpoints, shapeCenter } from "@/lib/line-geometry";
 import type { CanvasElement, StickyElement, ShapeElement, LineElement, FrameElement, ImageElement, TextElement, LineStyle } from "@/types";
@@ -90,16 +91,20 @@ function imageFilesFromClipboard(data: DataTransfer | null): File[] {
 }
 
 function useLoadedImage(src: string): HTMLImageElement | null {
-  const [image, setImage] = useState<HTMLImageElement | null>(null);
+  const [loaded, setLoaded] = useState<{ src: string; image: HTMLImageElement } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    // non caricare URL esterni: un collaboratore potrebbe inserire un URL di
+    // tracking o verso la rete locale e farlo richiedere a ogni spettatore
+    if (!isSafeImageSource(src)) return;
+
     const img = new window.Image();
     img.onload = () => {
-      if (!cancelled) setImage(img);
+      if (!cancelled) setLoaded({ src, image: img });
     };
     img.onerror = () => {
-      if (!cancelled) setImage(null);
+      if (!cancelled) setLoaded(null);
     };
     img.src = src;
     return () => {
@@ -107,7 +112,7 @@ function useLoadedImage(src: string): HTMLImageElement | null {
     };
   }, [src]);
 
-  return image;
+  return loaded?.src === src ? loaded.image : null;
 }
 
 function ImageNode({

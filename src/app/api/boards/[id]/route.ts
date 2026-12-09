@@ -1,6 +1,7 @@
 import type { CanvasElement } from "@/types";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { deleteBoard, getBoard, saveBoard } from "@/lib/db";
+import { isSafeImageSource } from "@/lib/image-source";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -24,6 +25,10 @@ export async function PUT(request: Request, { params }: Ctx) {
   }
 
   const elements = Array.isArray(body.elements) ? (body.elements as CanvasElement[]) : undefined;
+  if (elements?.some((el) => el?.type === "image" && !isSafeImageSource(el.src))) {
+    return Response.json({ error: "Sorgente immagine non valida" }, { status: 400 });
+  }
+
   const viewport =
     body.viewport && typeof body.viewport === "object"
       ? {

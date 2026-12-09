@@ -1,10 +1,15 @@
 "use client";
 
 import type { ImageElement } from "@/types";
+import { isSafeImageSource } from "@/lib/image-source";
 
 /** Carica un'immagine in un elemento HTML, pronta per essere disegnata. */
 function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
+    if (!isSafeImageSource(src)) {
+      reject(new Error("Sorgente immagine non consentita"));
+      return;
+    }
     const img = new window.Image();
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error("Impossibile leggere l'immagine"));
