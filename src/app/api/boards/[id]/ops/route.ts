@@ -1,4 +1,5 @@
 import { applyBoardOps } from "@/lib/db";
+import { isSafeImageSource } from "@/lib/image-source";
 import { publishBoardEvent } from "@/lib/board-events";
 import type { CanvasElement } from "@/types";
 import type { BoardOp, BoardOpsResponse } from "@/types/sync";
@@ -18,7 +19,8 @@ function isElement(value: unknown): value is CanvasElement {
     typeof el.type === "string" &&
     ELEMENT_TYPES.has(el.type) &&
     Number.isFinite(el.x) &&
-    Number.isFinite(el.y)
+    Number.isFinite(el.y) &&
+    (el.type !== "image" || isSafeImageSource(el.src))
   );
 }
 

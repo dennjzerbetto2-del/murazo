@@ -1,5 +1,6 @@
 import { nanoid } from "nanoid";
 import type { CanvasElement, Point } from "@/types";
+import { withSafeImageSource } from "@/lib/image-source";
 import { lineEndpoints } from "@/lib/line-geometry";
 
 export interface ElementsBounds {
@@ -77,7 +78,7 @@ function translateElement(
     };
   }
 
-  return { ...el, id, x: el.x + dx, y: el.y + dy };
+  return withSafeImageSource({ ...el, id, x: el.x + dx, y: el.y + dy });
 }
 
 /**

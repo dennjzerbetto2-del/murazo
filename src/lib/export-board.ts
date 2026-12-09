@@ -1,5 +1,6 @@
 "use client";
 
+import { isSafeImageSource } from "@/lib/image-source";
 import { lineEndpoints } from "@/lib/line-geometry";
 import type {
   CanvasElement,
@@ -269,7 +270,7 @@ function boardBounds(
 /* ------------------------------- immagini -------------------------------- */
 
 async function resolveImageSource(src: string): Promise<string | null> {
-  if (!src) return null;
+  if (!isSafeImageSource(src)) return null;
   if (src.startsWith("data:")) return src;
 
   try {
@@ -495,6 +496,10 @@ export async function exportBoardAsSvg(
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
+    if (!isSafeImageSource(src)) {
+      reject(new Error("Sorgente immagine non consentita"));
+      return;
+    }
     const image = new window.Image();
     image.onload = () => resolve(image);
     image.onerror = () => reject(new Error("Impossibile rasterizzare l'immagine"));

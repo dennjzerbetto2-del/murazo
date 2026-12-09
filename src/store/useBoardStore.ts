@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { nanoid } from "nanoid";
+import { BLOCKED_IMAGE_SRC, isSafeImageSource, withSafeImageSource } from "@/lib/image-source";
 import type {
   CanvasElement,
   StickyElement,
@@ -151,7 +152,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       const map: Record<string, CanvasElement> = {};
       const order: string[] = [];
       for (const el of elements) {
-        map[el.id] = el;
+        map[el.id] = withSafeImageSource(el);
         order.push(el.id);
       }
       return {
@@ -179,7 +180,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
 
   addElement: (el) =>
     set((state) => ({
-      elements: { ...state.elements, [el.id]: el },
+      elements: { ...state.elements, [el.id]: withSafeImageSource(el) },
       order: state.order.includes(el.id) ? state.order : [...state.order, el.id],
     })),
 
@@ -189,7 +190,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       const elements = { ...state.elements };
       const order = [...state.order];
       for (const el of els) {
-        elements[el.id] = el;
+        elements[el.id] = withSafeImageSource(el);
         if (!order.includes(el.id)) order.push(el.id);
       }
       return { elements, order, selectedIds: els.map((el) => el.id), tool: "select" };
@@ -202,7 +203,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       return {
         elements: {
           ...state.elements,
-          [id]: { ...el, ...updates } as CanvasElement,
+          [id]: withSafeImageSource({ ...el, ...updates } as CanvasElement),
         },
       };
     }),
@@ -211,7 +212,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
 
   applyRemoteElement: (el) =>
     set((state) => ({
-      elements: { ...state.elements, [el.id]: el },
+      elements: { ...state.elements, [el.id]: withSafeImageSource(el) },
       order: state.order.includes(el.id) ? state.order : [...state.order, el.id],
     })),
 
@@ -362,7 +363,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       y: pos.y - height / 2,
       width,
       height,
-      src,
+      src: isSafeImageSource(src) ? src : BLOCKED_IMAGE_SRC,
       alt,
     };
     set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
