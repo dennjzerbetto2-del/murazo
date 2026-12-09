@@ -463,11 +463,20 @@ export function applyBoardOps(boardId: string, clientId: string, ops: BoardOp[])
   return events;
 }
 
-/** Operazioni successive a `since`, in ordine di `seq`. */
-export function listBoardOps(boardId: string, since: number): BoardEvent[] {
-  const rows = getDb()
-    .prepare("SELECT seq, client_id, op FROM board_ops WHERE board_id = ? AND seq > ? ORDER BY seq ASC")
-    .all(boardId, since) as Row[];
+/**
+ * Operazioni successive a `since`, in ordine di `seq`.
+ *
+ * `limit` evita di caricare in memoria un op log arbitrariamente lungo:
+ * quando viene passato, il chiamante riceve al massimo quel numero di righe.
+ */
+export function listBoardOps(boardId: string, since: number, limit?: number): BoardEvent[] {
+  const db = getDb();
+  const query = "SELECT seq, client_id, op FROM board_ops WHERE board_id = ? AND seq > ? ORDER BY seq ASC";
+  const rows = (
+    typeof limit === "number"
+      ? db.prepare(`${query} LIMIT ?`).all(boardId, since, limit)
+      : db.prepare(query).all(boardId, since)
+  ) as Row[];
 
   const events: BoardEvent[] = [];
   for (const row of rows) {

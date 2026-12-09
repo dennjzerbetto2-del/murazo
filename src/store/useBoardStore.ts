@@ -52,6 +52,12 @@ interface BoardStore {
   applyRemoteDelete: (id: string) => void;
   applyRemoteOrder: (order: string[]) => void;
   applyRemoteTitle: (title: string) => void;
+  /** Sostituisce lo stato con uno snapshot completo inviato dal server. */
+  applyRemoteReset: (snapshot: {
+    elements: CanvasElement[];
+    order: string[];
+    title: string;
+  }) => void;
   select: (ids: string[], add?: boolean) => void;
   clearSelection: () => void;
   setViewport: (v: Partial<BoardStore["viewport"]>) => void;
@@ -236,6 +242,34 @@ export const useBoardStore = create<BoardStore>((set) => ({
     }),
 
   applyRemoteTitle: (title) => set({ boardTitle: title }),
+
+  applyRemoteReset: ({ elements, order, title }) =>
+    set((state) => {
+      const map: Record<string, CanvasElement> = {};
+      for (const el of elements) map[el.id] = withSafeImageSource(el);
+
+      const seen = new Set<string>();
+      const nextOrder: string[] = [];
+      for (const id of order) {
+        if (map[id] && !seen.has(id)) {
+          seen.add(id);
+          nextOrder.push(id);
+        }
+      }
+      for (const id of Object.keys(map)) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          nextOrder.push(id);
+        }
+      }
+
+      return {
+        elements: map,
+        order: nextOrder,
+        boardTitle: title,
+        selectedIds: state.selectedIds.filter((id) => Boolean(map[id])),
+      };
+    }),
 
   select: (ids, add = false) =>
     set((state) => ({
