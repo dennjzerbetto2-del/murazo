@@ -1,5 +1,6 @@
 import type { CanvasElement } from "@/types";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
+import { adminOnlyRejection } from "@/lib/board-auth";
 import { createTemplate, getBoard, listTemplates } from "@/lib/db";
 import { isCanvasElement } from "@/lib/element-validation";
 
@@ -14,6 +15,10 @@ export async function POST(request: Request) {
   if (csrf) return csrf;
   const invalidType = jsonContentTypeRejection(request);
   if (invalidType) return invalidType;
+
+  // salvare un template modifica un asset condiviso: solo l'amministratore
+  const forbidden = adminOnlyRejection(request);
+  if (forbidden) return forbidden;
 
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object") {

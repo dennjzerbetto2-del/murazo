@@ -7,6 +7,12 @@ import type { BoardDetail, BoardSummary, CreatedSession, SessionInfo, TemplateDe
 import type { BoardEvent, BoardOp } from "@/types/sync";
 import { instantiateTemplateAt } from "@/lib/template-elements";
 import { createSessionToken, hashSessionToken, sessionTokenMatches } from "@/lib/session-token";
+import {
+  ADMIN_OWNER_ID,
+  canModifyElement,
+  elementOwnerId,
+  type BoardPrincipal,
+} from "@/lib/ownership";
 
 const DB_PATH = process.env.MURAZO_DB ?? path.join(process.cwd(), "data", "murazo.db");
 
@@ -45,6 +51,12 @@ function ensureSchema(db: DatabaseSync) {
       token_hash   TEXT NOT NULL DEFAULT '',
       created_at   INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS guests (
+      id         TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS board_ops (
@@ -215,11 +227,28 @@ export function saveBoard(
       db.prepare("UPDATE boards SET viewport = ? WHERE id = ?").run(JSON.stringify(payload.viewport), id);
     }
     if (Array.isArray(payload.elements)) {
+      // l'endpoint legacy è riservato all'admin, ma non deve rubare gli
+      // elementi degli ospiti già presenti: conserva il proprietario originale
+      const previousOwners = new Map<string, string>();
+      const existingRows = db
+        .prepare("SELECT id, data FROM elements WHERE board_id = ?")
+        .all(id) as Row[];
+      for (const row of existingRows) {
+        try {
+          const existing = JSON.parse(String(row.data)) as CanvasElement;
+          previousOwners.set(String(row.id), elementOwnerId(existing));
+        } catch {
+          /* elemento corrotto: verrà sostituito */
+        }
+      }
+
       db.prepare("DELETE FROM elements WHERE board_id = ?").run(id);
       db.prepare("DELETE FROM element_tombstones WHERE board_id = ?").run(id);
       const insert = db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)");
       payload.elements.forEach((el, index) => {
-        insert.run(id, el.id, el.type, JSON.stringify(el), index);
+        const ownerId = previousOwners.get(el.id) ?? ADMIN_OWNER_ID;
+        const element = { ...el, ownerId } as CanvasElement;
+        insert.run(id, element.id, element.type, JSON.stringify(element), index);
       });
     }
     db.prepare("UPDATE boards SET updated_at = ? WHERE id = ?").run(now, id);
@@ -320,7 +349,9 @@ export function createBoardFromTemplate(
   const template = getTemplate(templateId);
   if (!template) return null;
 
-  const elements = instantiateTemplateAt(template.elements, { x: 80, y: 80 });
+  const elements = instantiateTemplateAt(template.elements, { x: 80, y: 80 }).map(
+    (el) => ({ ...el, ownerId: ADMIN_OWNER_ID }) as CanvasElement
+  );
   const boardTitle = title?.trim() || template.title;
   const now = Date.now();
   const db = getDb();
@@ -351,42 +382,79 @@ export function createBoardFromTemplate(
 
 /* ------------------------------ op log ------------------------------- */
 
-/** Applica una singola operazione alla tabella `elements` (dentro una transazione). */
-function applyOpToDb(db: DatabaseSync, boardId: string, op: BoardOp): boolean {
+/** Errore interno usato per annullare un batch con operazioni non autorizzate. */
+class ForbiddenOpError extends Error {}
+
+type AppliedOp = {
+  op: BoardOp;
+  /** L'upsert è stato scartato perché l'id è tombstonato. */
+  ignored: boolean;
+};
+
+function readElementRow(db: DatabaseSync, boardId: string, id: string): CanvasElement | null {
+  const row = db
+    .prepare("SELECT data FROM elements WHERE board_id = ? AND id = ?")
+    .get(boardId, id) as Row | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(String(row.data)) as CanvasElement;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Applica una singola operazione alla tabella `elements` (dentro una
+ * transazione). Lancia `ForbiddenOpError` se il principal non può modificare
+ * l'elemento: il chiamante annulla l'intero batch.
+ */
+function applyOpToDb(
+  db: DatabaseSync,
+  boardId: string,
+  op: BoardOp,
+  principal: BoardPrincipal
+): AppliedOp {
   switch (op.kind) {
     case "upsert": {
-      const el = op.element;
+      const incoming = op.element;
       // un id cancellato non può essere resuscitato da un upsert in ritardo
       const tombstone = db
         .prepare("SELECT 1 AS ok FROM element_tombstones WHERE board_id = ? AND id = ?")
-        .get(boardId, el.id);
-      if (tombstone) return true;
+        .get(boardId, incoming.id);
+      if (tombstone) return { op, ignored: true };
 
-      const existing = db
-        .prepare("SELECT 1 AS ok FROM elements WHERE board_id = ? AND id = ?")
-        .get(boardId, el.id);
+      const existing = readElementRow(db, boardId, incoming.id);
       if (existing) {
+        if (!canModifyElement(principal, existing)) throw new ForbiddenOpError();
+        // il proprietario non cambia: l'admin può modificare gli elementi
+        // degli ospiti senza impossessarsene
+        const element = { ...incoming, ownerId: elementOwnerId(existing) } as CanvasElement;
         db.prepare("UPDATE elements SET type = ?, data = ? WHERE board_id = ? AND id = ?").run(
-          el.type,
-          JSON.stringify(el),
+          element.type,
+          JSON.stringify(element),
           boardId,
-          el.id
+          element.id
         );
-      } else {
-        const row = db
-          .prepare("SELECT COALESCE(MAX(z), -1) + 1 AS next FROM elements WHERE board_id = ?")
-          .get(boardId) as Row;
-        db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)").run(
-          boardId,
-          el.id,
-          el.type,
-          JSON.stringify(el),
-          Number(row.next ?? 0)
-        );
+        return { op: { kind: "upsert", element }, ignored: false };
       }
-      return false;
+
+      const element = { ...incoming, ownerId: principal.ownerId } as CanvasElement;
+      const row = db
+        .prepare("SELECT COALESCE(MAX(z), -1) + 1 AS next FROM elements WHERE board_id = ?")
+        .get(boardId) as Row;
+      db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)").run(
+        boardId,
+        element.id,
+        element.type,
+        JSON.stringify(element),
+        Number(row.next ?? 0)
+      );
+      return { op: { kind: "upsert", element }, ignored: false };
     }
-    case "delete":
+    case "delete": {
+      const existing = readElementRow(db, boardId, op.id);
+      if (existing && !canModifyElement(principal, existing)) throw new ForbiddenOpError();
+
       db.prepare("DELETE FROM elements WHERE board_id = ? AND id = ?").run(boardId, op.id);
       db.prepare(
         "INSERT OR REPLACE INTO element_tombstones (board_id, id, deleted_at) VALUES (?, ?, ?)"
@@ -418,26 +486,41 @@ function applyOpToDb(db: DatabaseSync, boardId: string, op: BoardOp): boolean {
           }
         }
       }
-      break;
+      return { op, ignored: false };
+    }
     case "order": {
       const update = db.prepare("UPDATE elements SET z = ? WHERE board_id = ? AND id = ?");
       op.order.forEach((id, index) => update.run(index, boardId, id));
-      break;
+      return { op, ignored: false };
     }
     case "title":
+      // solo l'amministratore può rinominare la board
+      if (principal.kind !== "admin") throw new ForbiddenOpError();
       db.prepare("UPDATE boards SET title = ? WHERE id = ?").run(op.title, boardId);
-      break;
+      return { op, ignored: false };
   }
-  return false;
 }
+
+export type ApplyBoardOpsResult =
+  | { status: "ok"; events: BoardEvent[] }
+  | { status: "not-found" }
+  | { status: "forbidden" };
 
 /**
  * Registra un batch di operazioni nell'op log e le applica agli elementi.
  * Restituisce gli eventi con il `seq` assegnato, da pubblicare via SSE.
+ *
+ * Se una singola operazione non è autorizzata l'intera transazione viene
+ * annullata: l'op log non deve contenere modifiche parziali.
  */
-export function applyBoardOps(boardId: string, clientId: string, ops: BoardOp[]): BoardEvent[] | null {
+export function applyBoardOps(
+  boardId: string,
+  clientId: string,
+  ops: BoardOp[],
+  principal: BoardPrincipal
+): ApplyBoardOpsResult {
   const db = getDb();
-  if (!boardExists(boardId)) return null;
+  if (!boardExists(boardId)) return { status: "not-found" };
 
   const now = Date.now();
   const events: BoardEvent[] = [];
@@ -447,12 +530,12 @@ export function applyBoardOps(boardId: string, clientId: string, ops: BoardOp[])
       "INSERT INTO board_ops (board_id, client_id, op, created_at) VALUES (?, ?, ?, ?)"
     );
     for (const op of ops) {
-      const ignored = applyOpToDb(db, boardId, op);
+      const applied = applyOpToDb(db, boardId, op, principal);
       // se l'upsert riguarda un id cancellato, il server lo rispedisce come
       // delete: anche il client che l'ha inviato deve rimuoverlo dallo stato
       const effectiveOp: BoardOp =
-        ignored && op.kind === "upsert" ? { kind: "delete", id: op.element.id } : op;
-      const effectiveClientId = ignored ? "__server__" : clientId;
+        applied.ignored && op.kind === "upsert" ? { kind: "delete", id: op.element.id } : applied.op;
+      const effectiveClientId = applied.ignored ? "__server__" : clientId;
       const result = insert.run(boardId, effectiveClientId, JSON.stringify(effectiveOp), now);
       events.push({
         seq: Number(result.lastInsertRowid),
@@ -464,10 +547,11 @@ export function applyBoardOps(boardId: string, clientId: string, ops: BoardOp[])
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
+    if (error instanceof ForbiddenOpError) return { status: "forbidden" };
     throw error;
   }
 
-  return events;
+  return { status: "ok", events };
 }
 
 /**
@@ -498,6 +582,36 @@ export function listBoardOps(boardId: string, since: number, limit?: number): Bo
     }
   }
   return events;
+}
+
+/* ------------------------------- guests ------------------------------- */
+
+export interface GuestIdentity {
+  id: string;
+  token: string;
+}
+
+/**
+ * Identità anonima e persistente di un ospite. Non richiede autenticazione:
+ * il browser conserva il token e lo presenta per poter modificare i propri
+ * elementi. L'id non è un nome e non viene mostrato agli altri utenti.
+ */
+export function createGuest(): GuestIdentity {
+  const id = nanoid();
+  const token = createSessionToken();
+  getDb()
+    .prepare("INSERT INTO guests (id, token_hash, created_at) VALUES (?, ?, ?)")
+    .run(id, hashSessionToken(token), Date.now());
+  return { id, token };
+}
+
+/** Restituisce l'id dell'ospite se il token corrisponde, altrimenti `null`. */
+export function guestIdForToken(token: string): string | null {
+  if (!token) return null;
+  const row = getDb()
+    .prepare("SELECT id FROM guests WHERE token_hash = ?")
+    .get(hashSessionToken(token)) as Row | undefined;
+  return row ? String(row.id) : null;
 }
 
 /* ------------------------------ sessions ------------------------------ */

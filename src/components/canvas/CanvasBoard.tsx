@@ -6,6 +6,14 @@ import type Konva from "konva";
 import { useBoardStore, ELEMENT_DEFAULTS } from "@/store/useBoardStore";
 import { isSafeImageSource } from "@/lib/image-source";
 import { copyImagesToClipboard, readImageDimensions, uploadImageFile } from "@/lib/images-client";
+import {
+  ELEMENT_CLIPBOARD_MARKER,
+  markSystemClipboard,
+  readElementClipboard,
+  setElementClipboard,
+} from "@/lib/element-clipboard";
+import { isOwnedByViewer } from "@/lib/ownership";
+import { instantiateTemplate } from "@/lib/template-elements";
 import { borderPoint, lineEndpoints, shapeCenter } from "@/lib/line-geometry";
 import type { CanvasElement, StickyElement, ShapeElement, LineElement, FrameElement, ImageElement, TextElement, LineStyle } from "@/types";
 
@@ -425,6 +433,8 @@ export default function CanvasBoard() {
     viewport,
     tool,
     pendingStickyColor,
+    role,
+    guestId,
     setViewport,
     addSticky,
     addText,
@@ -449,6 +459,9 @@ export default function CanvasBoard() {
   const editingIdRef = useRef<string | null>(null);
   /** I tool che creano un elemento con un click mostrano l'anteprima sotto il mouse. */
   const creationTool = tool !== "select" && tool !== "line";
+
+  /** L'admin può modificare tutto; l'ospite solo gli elementi che ha creato. */
+  const canEditElement = (el: CanvasElement) => isOwnedByViewer(el, role, guestId);
 
   useEffect(() => {
     editingIdRef.current = editingId;
@@ -497,10 +510,35 @@ export default function CanvasBoard() {
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
       if (editingIdRef.current || isEditableTarget(e.target)) return;
+
+      // prima le immagini vere (screenshot, file copiati dal sistema), a meno
+      // che la copia non sia stata fatta poco fa dentro Murazo
       const files = imageFilesFromClipboard(e.clipboardData);
-      if (files.length === 0) return;
+      const copiedHere =
+        e.clipboardData?.getData("text/plain") === ELEMENT_CLIPBOARD_MARKER;
+      if (files.length > 0 && !copiedHere) {
+        e.preventDefault();
+        void pasteImages(files);
+        return;
+      }
+
+      // poi gli elementi copiati dalla board: chiunque può incollarne una
+      // copia, che il server assegna al nuovo proprietario
+      const copied = readElementClipboard();
+      if (copied.length === 0) return;
+
       e.preventDefault();
-      void pasteImages(files);
+      const stage = stageRef.current;
+      const { viewport: vp } = useBoardStore.getState();
+      const pointer = stage?.getPointerPosition?.();
+      const stageWidth = stage?.width?.() ?? window.innerWidth;
+      const stageHeight = stage?.height?.() ?? window.innerHeight;
+      const screen = pointer ?? { x: stageWidth / 2, y: stageHeight / 2 };
+      const center = {
+        x: (screen.x - vp.x) / vp.scale,
+        y: (screen.y - vp.y) / vp.scale,
+      };
+      useBoardStore.getState().addElements(instantiateTemplate(copied, center));
     };
 
     window.addEventListener("paste", handlePaste);
@@ -513,13 +551,24 @@ export default function CanvasBoard() {
       if (editingIdRef.current || isEditableTarget(e.target)) return;
 
       const state = useBoardStore.getState();
-      const images = state.selectedIds
+      const selected = state.selectedIds
         .map((id) => state.elements[id])
-        .filter((el): el is ImageElement => el?.type === "image");
-      if (images.length === 0) return;
+        .filter((el): el is CanvasElement => Boolean(el));
+      if (selected.length === 0) return;
 
       e.preventDefault();
-      void copyImagesToClipboard(images);
+      setElementClipboard(selected);
+
+      // conserva anche il comportamento storico: le sole immagini finiscono
+      // negli appunti di sistema come PNG
+      const images = selected.filter((el): el is ImageElement => el.type === "image");
+      if (images.length === selected.length) {
+        void copyImagesToClipboard(images);
+      } else {
+        // evita che un Ctrl/Cmd+V incolli un'immagine rimasta negli appunti
+        // di sistema al posto dell'elemento appena copiato
+        markSystemClipboard();
+      }
     };
 
     window.addEventListener("keydown", handleCopy);
@@ -530,12 +579,15 @@ export default function CanvasBoard() {
     if (!transformerRef.current || !stageRef.current) return;
     const stage = stageRef.current;
     const nodes = selectedIds
-      .filter((id) => elements[id] && elements[id].type !== "line")
+      .filter((id) => {
+        const el = elements[id];
+        return el && el.type !== "line" && isOwnedByViewer(el, role, guestId);
+      })
       .map((id) => stage.findOne("#" + id))
       .filter(Boolean);
     transformerRef.current.nodes(nodes);
     transformerRef.current.getLayer()?.batchDraw();
-  }, [selectedIds, elements]);
+  }, [selectedIds, elements, role, guestId]);
 
   useEffect(() => {
     if (tool !== "line") {
@@ -608,6 +660,7 @@ export default function CanvasBoard() {
   };
 
   const startEdit = (el: StickyElement | FrameElement | TextElement) => {
+    if (!canEditElement(el)) return;
     const stage = stageRef.current;
     const x = stage.x() + el.x * viewport.scale;
     const y = stage.y() + el.y * viewport.scale;
@@ -795,7 +848,7 @@ export default function CanvasBoard() {
                   key={f.id}
                   x={f.x}
                   y={f.y}
-                  draggable={tool === "select" && !editingId}
+                  draggable={tool === "select" && !editingId && canEditElement(f)}
                   onClick={(e) => { e.cancelBubble = true; if (tool === "select") select([f.id]); }}
                   onDblClick={(e) => { e.cancelBubble = true; if (tool === "select") startEdit(f); }}
                   onDragMove={(e) => updateElement(f.id, { x: e.target.x(), y: e.target.y() })}
@@ -828,7 +881,7 @@ export default function CanvasBoard() {
                   key={s.id}
                   x={s.x}
                   y={s.y}
-                  draggable={tool === "select" && !editingId}
+                  draggable={tool === "select" && !editingId && canEditElement(s)}
                   onClick={(e) => { e.cancelBubble = true; if (tool === "select") select([s.id]); }}
                   onDblClick={(e) => { e.cancelBubble = true; if (tool === "select") startEdit(s); }}
                   onDragMove={(e) => updateElement(s.id, { x: e.target.x(), y: e.target.y() })}
@@ -871,7 +924,7 @@ export default function CanvasBoard() {
                 <ImageNode
                   key={img.id}
                   el={img}
-                  draggable={tool === "select" && !editingId}
+                  draggable={tool === "select" && !editingId && canEditElement(img)}
                   onSelect={() => {
                     if (tool === "select") select([img.id]);
                   }}
@@ -886,7 +939,7 @@ export default function CanvasBoard() {
                 <ShapeNode
                   key={shape.id}
                   el={shape}
-                  draggable={tool === "select" && !editingId}
+                  draggable={tool === "select" && !editingId && canEditElement(shape)}
                   onSelect={() => {
                     if (tool === "select") select([shape.id]);
                   }}
@@ -901,7 +954,7 @@ export default function CanvasBoard() {
                 <TextNode
                   key={t.id}
                   el={t}
-                  draggable={tool === "select" && !editingId}
+                  draggable={tool === "select" && !editingId && canEditElement(t)}
                   editing={editingId === t.id}
                   onSelect={() => {
                     if (tool === "select") select([t.id]);
@@ -955,7 +1008,7 @@ export default function CanvasBoard() {
                 <Group
                   id={l.id}
                   key={l.id}
-                  draggable={tool === "select" && !editingId}
+                  draggable={tool === "select" && !editingId && canEditElement(l)}
                   onClick={(e) => { e.cancelBubble = true; if (tool === "select") select([l.id]); }}
                   onDragStart={() => {
                     dragBase.current[l.id] = [p0.x, p0.y, p1.x, p1.y];
@@ -1098,7 +1151,7 @@ export default function CanvasBoard() {
             </Group>
           )}
 
-          {selectedLine && tool === "select" && !editingId && (
+          {selectedLine && tool === "select" && !editingId && canEditElement(selectedLine) && (
             <LineHandles line={selectedLine} elements={elements} scale={viewport.scale} onUpdate={updateElement} />
           )}
 

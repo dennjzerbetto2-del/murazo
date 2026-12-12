@@ -14,6 +14,8 @@ Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, R
 - **Frame** per raggruppare visivamente aree della board.
 - **Immagini**: upload, incolla dagli appunti (`Ctrl/Cmd + V`), copia negli appunti (`Ctrl/Cmd + C`), ridimensionamento e spostamento.
 - **Presenza**: elenco delle sessioni attive sulla board con avatar e heartbeat.
+- **Permessi**: l'amministratore crea le board e può modificare qualsiasi elemento; gli ospiti entrano dal link senza autenticazione e possono creare, modificare ed eliminare solo i propri elementi.
+- **Copia e incolla di elementi**: chiunque può copiare un elemento presente sulla board (anche di un altro ospite) e incollarlo come nuova copia di cui diventa proprietario.
 - **Selezione multipla** con trasformazione, riordino dei livelli, eliminazione con `Delete`/`Backspace`.
 - **Esportazione** della board in SVG (vettoriale) e PDF (una pagina, con immagini incluse) dal menu in alto.
 
@@ -45,7 +47,7 @@ corepack yarn install
 corepack yarn dev
 ```
 
-Apri [http://localhost:3000](http://localhost:3000).
+Apri [http://localhost:3000](http://localhost:3000) e accedi con la password amministratore (default `admin`, configurabile con `MURAZO_ADMIN_PASSWORD`). Gli ospiti ricevono il link di una board e non devono accedere.
 
 ## Script
 
@@ -65,12 +67,22 @@ Variabili d'ambiente opzionali:
 | --- | --- | --- |
 | `MURAZO_DB` | `data/murazo.db` | Percorso del database SQLite |
 | `MURAZO_UPLOADS_DIR` | `data/uploads` | Cartella in cui vengono salvate le immagini caricate |
+| `MURAZO_ADMIN_PASSWORD` | `admin` | Password dell'amministratore (cambiala in produzione) |
 
 I file `.env*` sono ignorati da Git.
 
+## Utenti e permessi
+
+- **Amministratore**: accede da `/` con `MURAZO_ADMIN_PASSWORD`; può creare, rinominare ed eliminare board e modificare qualunque elemento. Il token admin è conservato in `localStorage`.
+- **Ospite**: non deve autenticarsi. Alla prima apertura di una board il browser riceve dal server un'identità anonima (`guests`) e la conserva in `localStorage`; da quel momento può aggiungere, modificare ed eliminare solo gli elementi che ha creato.
+- **Copia e incolla**: `Ctrl/Cmd + C` copia gli elementi selezionati (anche di altri ospiti) e `Ctrl/Cmd + V` ne crea una copia nella board; la copia appartiene a chi la incolla. Le immagini selezionate vengono copiate anche negli appunti di sistema come PNG.
+- **Template**: chiunque può inserire un template nella board; salvataggio, rinomina ed eliminazione dei template sono riservati all'amministratore.
+- Gli elementi creati prima dell'introduzione dei proprietari, o privi di `ownerId`, sono considerati dell'amministratore.
+- Il controllo è applicato sia lato client (niente trascinamento, modifica o eliminazione degli elementi altrui) sia lato server sull'endpoint delle operazioni.
+
 ## Persistenza
 
-- Il database SQLite usa la modalità WAL e contiene le tabelle `boards`, `elements`, `sessions`, `board_ops` e `element_tombstones`.
+- Il database SQLite usa la modalità WAL e contiene le tabelle `boards`, `elements`, `sessions`, `guests`, `board_ops` e `element_tombstones`.
 - Gli elementi della board vengono salvati come JSON con un indice di profondità (`z`).
 - Le modifiche passano da un op log incrementale (`board_ops`): ogni operazione riceve un `seq` monotono, viene applicata a `elements` in transazione e diffusa agli altri client via SSE.
 - Le cancellazioni vengono registrate in `element_tombstones`, così un upsert arrivato in ritardo non può far ricomparire un elemento eliminato.
@@ -90,12 +102,15 @@ I file `.env*` sono ignorati da Git.
 
 | Metodo | Endpoint | Descrizione |
 | --- | --- | --- |
-| `GET` | `/api/boards` | Elenco delle board |
-| `POST` | `/api/boards` | Crea una board |
+| `POST` | `/api/admin/login` | Login amministratore, restituisce il token |
+| `GET` | `/api/admin/session` | Verifica il token amministratore |
+| `POST` | `/api/guests` | Crea o riconferma l'identità anonima di un ospite |
+| `GET` | `/api/boards` | Elenco delle board (solo admin) |
+| `POST` | `/api/boards` | Crea una board (solo admin) |
 | `GET` | `/api/boards/[id]` | Dettaglio board con elementi, viewport e `rev` |
-| `PUT` | `/api/boards/[id]` | Salvataggio legacy dell'intera board (non usato dalla UI) |
-| `DELETE` | `/api/boards/[id]` | Elimina una board |
-| `POST` | `/api/boards/[id]/ops` | Invia un batch di operazioni incrementali |
+| `PUT` | `/api/boards/[id]` | Salvataggio legacy dell'intera board (solo admin) |
+| `DELETE` | `/api/boards/[id]` | Elimina una board (solo admin) |
+| `POST` | `/api/boards/[id]/ops` | Invia un batch di operazioni incrementali (richiede token admin o ospite) |
 | `GET` | `/api/boards/[id]/events` | Stream SSE delle operazioni (`?since=` o `Last-Event-ID`) |
 | `GET` | `/api/boards/[id]/sessions` | Sessioni attive sulla board |
 | `POST` | `/api/boards/[id]/sessions` | Crea una sessione |
@@ -120,9 +135,14 @@ src/
     ui/PropertiesPanel.tsx   # Proprietà dell'elemento selezionato
     ui/BoardHeader.tsx       # Titolo, stato salvataggio, sessioni
   lib/
-    db.ts                    # SQLite, board, elementi, sessioni e op log
+    db.ts                    # SQLite, board, elementi, sessioni, ospiti e op log
     board-sync.ts            # Diff dello store, coda op, SSE client
     board-events.ts          # Fan-out SSE in memoria
+    board-auth.ts            # Risoluzione del principal admin/ospite
+    admin-auth.ts            # Password e token dell'amministratore
+    guest-identity.ts        # Identità anonima persistente dell'ospite
+    ownership.ts             # Proprietà degli elementi e permessi
+    element-clipboard.ts     # Appunti interni per copiare/incollare elementi
     line-geometry.ts         # Geometria condivisa di forme e linee
     uploads.ts               # Storage delle immagini
     boards-client.ts         # Client API delle board

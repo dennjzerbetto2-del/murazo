@@ -72,6 +72,8 @@ function relativeTime(timestamp: number): string {
 export default function BoardHeader({ sessions, currentSessionId, onRename }: BoardHeaderProps) {
   const boardTitle = useBoardStore((s) => s.boardTitle);
   const setBoardTitle = useBoardStore((s) => s.setBoardTitle);
+  const role = useBoardStore((s) => s.role);
+  const canRename = role === "admin";
   const [draft, setDraft] = useState(boardTitle);
   const [renaming, setRenaming] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -105,26 +107,35 @@ export default function BoardHeader({ sessions, currentSessionId, onRename }: Bo
       </Link>
 
       <div className="flex items-center gap-3 bg-white rounded-xl shadow-lg border border-neutral-200 pl-3 pr-2 py-1.5 min-w-0 overflow-hidden">
-        <input
-          ref={inputRef}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              commit();
-              inputRef.current?.blur();
-            }
-            if (e.key === "Escape") {
-              setDraft(boardTitle);
-              inputRef.current?.blur();
-            }
-          }}
-          spellCheck={false}
-          aria-label="Titolo della board"
-          className="w-44 min-w-0 truncate text-sm font-semibold text-neutral-900 bg-transparent rounded-md px-1.5 py-1 outline-none hover:bg-neutral-100 focus:bg-neutral-100 focus:ring-2 focus:ring-neutral-900/10 transition-colors"
-        />
+        {canRename ? (
+          <input
+            ref={inputRef}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commit();
+                inputRef.current?.blur();
+              }
+              if (e.key === "Escape") {
+                setDraft(boardTitle);
+                inputRef.current?.blur();
+              }
+            }}
+            spellCheck={false}
+            aria-label="Titolo della board"
+            className="w-44 min-w-0 truncate text-sm font-semibold text-neutral-900 bg-transparent rounded-md px-1.5 py-1 outline-none hover:bg-neutral-100 focus:bg-neutral-100 focus:ring-2 focus:ring-neutral-900/10 transition-colors"
+          />
+        ) : (
+          <span
+            title="Solo l'amministratore può rinominare la board"
+            className="w-44 min-w-0 truncate px-1.5 py-1 text-sm font-semibold text-neutral-900"
+          >
+            {boardTitle}
+          </span>
+        )}
 
         <span className="h-4 w-px bg-neutral-200 shrink-0" />
 

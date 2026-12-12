@@ -1,4 +1,5 @@
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
+import { boardPrincipalFromRequest } from "@/lib/board-auth";
 import { applyBoardOps } from "@/lib/db";
 import { isCanvasElement } from "@/lib/element-validation";
 import { publishBoardEvent } from "@/lib/board-events";
@@ -37,6 +38,14 @@ export async function POST(request: Request, { params }: Ctx) {
   const invalidType = jsonContentTypeRejection(request);
   if (invalidType) return invalidType;
 
+  const principal = boardPrincipalFromRequest(request);
+  if (!principal) {
+    return Response.json(
+      { error: "Serve un'identità ospite o amministratore per modificare la board" },
+      { status: 401 }
+    );
+  }
+
   const { id } = await params;
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object") {
@@ -57,14 +66,22 @@ export async function POST(request: Request, { params }: Ctx) {
     return Response.json({ error: "Operazione non valida" }, { status: 400 });
   }
 
-  const events = applyBoardOps(id, clientId, ops);
-  if (!events) return Response.json({ error: "Board non trovata" }, { status: 404 });
+  const result = applyBoardOps(id, clientId, ops, principal);
+  if (result.status === "not-found") {
+    return Response.json({ error: "Board non trovata" }, { status: 404 });
+  }
+  if (result.status === "forbidden") {
+    return Response.json(
+      { error: "Non puoi modificare gli elementi di un altro partecipante" },
+      { status: 403 }
+    );
+  }
 
-  for (const event of events) publishBoardEvent(id, event);
+  for (const event of result.events) publishBoardEvent(id, event);
 
   const response: BoardOpsResponse = {
     ok: true,
-    lastSeq: events.length > 0 ? events[events.length - 1].seq : 0,
+    lastSeq: result.events.length > 0 ? result.events[result.events.length - 1].seq : 0,
   };
   return Response.json(response);
 }

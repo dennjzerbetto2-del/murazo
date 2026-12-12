@@ -21,28 +21,31 @@ export async function fetchTemplate(id: string): Promise<TemplateDetail | null> 
   return json<TemplateDetail>(res);
 }
 
-export async function createTemplate(input: {
-  title?: string;
-  elements: CanvasElement[];
-  boardId?: string;
-}): Promise<TemplateDetail> {
+export async function createTemplate(
+  token: string,
+  input: {
+    title?: string;
+    elements: CanvasElement[];
+    boardId?: string;
+  }
+): Promise<TemplateDetail> {
   const res = await fetch("/api/templates", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: JSON.stringify(input),
   });
   return json<TemplateDetail>(res);
 }
 
-export async function renameTemplate(id: string, title: string): Promise<TemplateDetail> {
+export async function renameTemplate(token: string, id: string, title: string): Promise<TemplateDetail> {
   const res = await fetch(`/api/templates/${id}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: JSON.stringify({ title }),
   });
   return json<TemplateDetail>(res);
 }
 
-export async function deleteTemplate(id: string): Promise<void> {
-  await fetch(`/api/templates/${id}`, { method: "DELETE" });
+export async function deleteTemplate(token: string, id: string): Promise<void> {
+  await fetch(`/api/templates/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
 }
