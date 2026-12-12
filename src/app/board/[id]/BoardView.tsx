@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import CanvasBoard from "@/components/canvas/CanvasBoard";
 import Toolbar from "@/components/ui/Toolbar";
@@ -16,7 +17,10 @@ import {
   leaveSession,
   renameSession,
 } from "@/lib/boards-client";
+import { checkAdminSession, clearAdminToken, readAdminToken } from "@/lib/admin-client";
+import { ensureGuestIdentity } from "@/lib/guest-identity";
 import { startBoardSync } from "@/lib/board-sync";
+import { isOwnedByViewer } from "@/lib/ownership";
 import { readStoredProfile, storeProfile, type StoredProfile } from "@/lib/session-profile";
 import type { SessionInfo } from "@/types/api";
 
@@ -55,8 +59,27 @@ function writeLocalViewport(boardId: string, viewport: Viewport) {
   }
 }
 
+/** Identità admin (se il token salvato è valido) oppure ospite anonimo. */
+async function resolveBoardIdentity(): Promise<{
+  role: "admin" | "guest";
+  guestId: string | null;
+  token: string;
+}> {
+  const adminToken = readAdminToken();
+  if (adminToken) {
+    if (await checkAdminSession(adminToken)) {
+      return { role: "admin", guestId: null, token: adminToken };
+    }
+    clearAdminToken();
+  }
+
+  const guest = await ensureGuestIdentity();
+  return { role: "guest", guestId: guest.id, token: guest.token };
+}
+
 export default function BoardView({ boardId }: { boardId: string | null }) {
   const hydrateBoard = useBoardStore((s) => s.hydrateBoard);
+  const setIdentity = useBoardStore((s) => s.setIdentity);
   const selectedIds = useBoardStore((s) => s.selectedIds);
   const removeElement = useBoardStore((s) => s.removeElement);
 
@@ -66,6 +89,8 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   /** Id pubblico e token privato della sessione corrente. */
   const sessionRef = useRef<{ id: string; token: string } | null>(null);
+  /** Token admin oppure token ospite, usato per le scritture sulla board. */
+  const boardTokenRef = useRef<string | null>(null);
   const boardRevRef = useRef(0);
   const [profile, setProfile] = useState<StoredProfile>(() => readStoredProfile());
   const profileRef = useRef<StoredProfile>(profile);
@@ -105,8 +130,19 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
 
     (async () => {
       try {
+        const identity = await resolveBoardIdentity();
+        if (cancelled) return;
+
+        setIdentity(identity.role, identity.guestId);
+        boardTokenRef.current = identity.token;
+
         let board = await fetchBoard(boardId);
-        if (!board) board = await createBoardWithId(boardId);
+        if (!board) {
+          // solo l'amministratore può creare una board: un ospite con un link
+          // errato deve ricevere un errore, non una board vuota
+          if (identity.role !== "admin") throw new Error("Board non trovata");
+          board = await createBoardWithId(identity.token, boardId);
+        }
         if (cancelled) return;
 
         hydrateBoard({
@@ -126,13 +162,15 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
     return () => {
       cancelled = true;
     };
-  }, [boardId, hydrateBoard]);
+  }, [boardId, hydrateBoard, setIdentity]);
 
   /* -------------------------- sincronizzazione --------------------------- */
 
   useEffect(() => {
     if (!boardId || loadedBoardId !== boardId) return;
-    return startBoardSync(boardId, boardRevRef.current);
+    const token = boardTokenRef.current;
+    if (!token) return;
+    return startBoardSync(boardId, boardRevRef.current, token);
   }, [boardId, loadedBoardId]);
 
   /* ------------------------------ viewport ------------------------------- */
@@ -222,7 +260,13 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       if (selectedIds.length === 0) return;
       e.preventDefault();
-      selectedIds.forEach((elementId) => removeElement(elementId));
+      const state = useBoardStore.getState();
+      const removable = selectedIds.filter((elementId) => {
+        const el = state.elements[elementId];
+        return el ? isOwnedByViewer(el, state.role, state.guestId) : false;
+      });
+      if (removable.length === 0) return;
+      removable.forEach((elementId) => removeElement(elementId));
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
@@ -235,11 +279,11 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
       <div className="w-screen h-screen flex flex-col items-center justify-center gap-3 bg-neutral-50 text-center px-6">
         <h1 className="text-lg font-semibold text-neutral-900">Board non disponibile</h1>
         <p className="text-sm text-neutral-600 max-w-sm">
-          Non è stato possibile caricare questa board. Verifica che il server sia attivo e riprova.
+          Non è stato possibile caricare questa board. Verifica il link e che il server sia attivo.
         </p>
-        <a href="/" className="mt-2 px-4 py-2 text-sm bg-neutral-900 text-white rounded-lg hover:bg-neutral-800 transition">
-          Torna alle board
-        </a>
+        <Link href="/" className="mt-2 px-4 py-2 text-sm bg-neutral-900 text-white rounded-lg hover:bg-neutral-800 transition">
+          Torna alla home
+        </Link>
       </div>
     );
   }

@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { nanoid } from "nanoid";
 import { BLOCKED_IMAGE_SRC, isSafeImageSource, withSafeImageSource } from "@/lib/image-source";
+import { ADMIN_OWNER_ID, isOwnedByViewer } from "@/lib/ownership";
 import type {
   CanvasElement,
   StickyElement,
@@ -15,6 +16,7 @@ import type {
 } from "@/types";
 
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
+export type BoardRole = "admin" | "guest";
 
 interface BoardStore {
   elements: Record<string, CanvasElement>;
@@ -29,7 +31,11 @@ interface BoardStore {
   boardTitle: string;
   saveStatus: SaveStatus;
   lastSavedAt: number | null;
+  /** Ruolo del visitatore: l'admin modifica tutto, l'ospite solo i suoi elementi. */
+  role: BoardRole;
+  guestId: string | null;
 
+  setIdentity: (role: BoardRole, guestId: string | null) => void;
   hydrateBoard: (data: {
     id: string;
     title: string;
@@ -140,6 +146,20 @@ function removeWithDetach(
   };
 }
 
+/** Proprietario da assegnare agli elementi creati localmente. */
+function ownerFor(state: Pick<BoardStore, "role" | "guestId">): string | undefined {
+  return state.role === "admin" ? ADMIN_OWNER_ID : state.guestId ?? undefined;
+}
+
+/** Marca un nuovo elemento con il proprietario corrente. */
+function withOwner(
+  element: CanvasElement,
+  state: Pick<BoardStore, "role" | "guestId">
+): CanvasElement {
+  const ownerId = ownerFor(state);
+  return ownerId ? ({ ...element, ownerId } as CanvasElement) : element;
+}
+
 export const useBoardStore = create<BoardStore>((set) => ({
   elements: {},
   order: [],
@@ -152,6 +172,10 @@ export const useBoardStore = create<BoardStore>((set) => ({
   boardTitle: "Board senza titolo",
   saveStatus: "idle",
   lastSavedAt: null,
+  role: "guest",
+  guestId: null,
+
+  setIdentity: (role, guestId) => set({ role, guestId }),
 
   hydrateBoard: ({ id, title, viewport, elements }) =>
     set(() => {
@@ -186,7 +210,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
 
   addElement: (el) =>
     set((state) => ({
-      elements: { ...state.elements, [el.id]: withSafeImageSource(el) },
+      elements: { ...state.elements, [el.id]: withOwner(withSafeImageSource(el), state) },
       order: state.order.includes(el.id) ? state.order : [...state.order, el.id],
     })),
 
@@ -196,7 +220,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       const elements = { ...state.elements };
       const order = [...state.order];
       for (const el of els) {
-        elements[el.id] = withSafeImageSource(el);
+        elements[el.id] = withOwner(withSafeImageSource(el), state);
         if (!order.includes(el.id)) order.push(el.id);
       }
       return { elements, order, selectedIds: els.map((el) => el.id), tool: "select" };
@@ -206,6 +230,8 @@ export const useBoardStore = create<BoardStore>((set) => ({
     set((state) => {
       const el = state.elements[id];
       if (!el) return state;
+      // difesa in profondità: il server rifiuta comunque le modifiche altrui
+      if (!isOwnedByViewer(el, state.role, state.guestId)) return state;
       return {
         elements: {
           ...state.elements,
@@ -214,7 +240,12 @@ export const useBoardStore = create<BoardStore>((set) => ({
       };
     }),
 
-  removeElement: (id) => set((state) => removeWithDetach(state, id)),
+  removeElement: (id) =>
+    set((state) => {
+      const el = state.elements[id];
+      if (!el || !isOwnedByViewer(el, state.role, state.guestId)) return state;
+      return removeWithDetach(state, id);
+    }),
 
   applyRemoteElement: (el) =>
     set((state) => ({
@@ -295,7 +326,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
         text: "New note",
         color: state.pendingStickyColor,
       };
-      return { elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] };
+      return { elements: { ...state.elements, [id]: withOwner(el, state) }, order: [...state.order, id], tool: "select", selectedIds: [id] };
     });
     return id;
   },
@@ -318,7 +349,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       align: "left",
       lineHeight: 1.3,
     };
-    set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
+    set((state) => ({ elements: { ...state.elements, [id]: withOwner(el, state) }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
     return id;
   },
 
@@ -331,7 +362,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       y: pos.y,
       ...ELEMENT_DEFAULTS.rect,
     };
-    set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
+    set((state) => ({ elements: { ...state.elements, [id]: withOwner(el, state) }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
     return id;
   },
 
@@ -344,7 +375,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       y: pos.y,
       ...(shape === "circle" ? ELEMENT_DEFAULTS.circle : ELEMENT_DEFAULTS.ellipse),
     };
-    set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
+    set((state) => ({ elements: { ...state.elements, [id]: withOwner(el, state) }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
     return id;
   },
 
@@ -361,7 +392,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       title: "Frame",
       stroke,
     };
-    set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
+    set((state) => ({ elements: { ...state.elements, [id]: withOwner(el, state) }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
     return id;
   },
 
@@ -378,7 +409,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       style: "solid",
       arrowEnd: true,
     };
-    set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
+    set((state) => ({ elements: { ...state.elements, [id]: withOwner(el, state) }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
     return id;
   },
 
@@ -400,7 +431,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       src: isSafeImageSource(src) ? src : BLOCKED_IMAGE_SRC,
       alt,
     };
-    set((state) => ({ elements: { ...state.elements, [id]: el }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
+    set((state) => ({ elements: { ...state.elements, [id]: withOwner(el, state) }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
     return id;
   },
 

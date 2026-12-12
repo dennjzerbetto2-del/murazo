@@ -4,7 +4,14 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { LayoutTemplate, Loader2, Plus, StickyNote, Trash2, Users } from "lucide-react";
+import { LayoutTemplate, Loader2, Lock, LogOut, Plus, StickyNote, Trash2, Users } from "lucide-react";
+import {
+  adminLogin,
+  checkAdminSession,
+  clearAdminToken,
+  readAdminToken,
+  storeAdminToken,
+} from "@/lib/admin-client";
 import { createBoard, createBoardFromTemplate, deleteBoard, fetchBoards } from "@/lib/boards-client";
 import { deleteTemplate, fetchTemplates } from "@/lib/templates-client";
 import type { BoardSummary, TemplateSummary } from "@/types/api";
@@ -32,10 +39,81 @@ export default function Home() {
   const [creating, setCreating] = useState(false);
   const [usingTemplateId, setUsingTemplateId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [authState, setAuthState] = useState<"checking" | "signed-out" | "admin">("checking");
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  /* -------------------------- accesso amministratore ----------------------- */
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const check = async () => {
+      const stored = readAdminToken();
+      if (!stored) {
+        // fuori dal corpo sincrono dell'effetto: evita render a cascata
+        await Promise.resolve();
+        if (!cancelled) setAuthState("signed-out");
+        return;
+      }
+
+      const valid = await checkAdminSession(stored).catch(() => false);
+      if (cancelled) return;
+      if (!valid) {
+        clearAdminToken();
+        setAuthState("signed-out");
+        return;
+      }
+      setAdminToken(stored);
+      setAuthState("admin");
+    };
+
+    void check();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLogin = async () => {
+    if (loggingIn) return;
+    setLoggingIn(true);
+    setLoginError(null);
+    try {
+      const token = await adminLogin(password);
+      storeAdminToken(token);
+      setLoading(true);
+      setTemplatesLoading(true);
+      setAdminToken(token);
+      setPassword("");
+      setAuthState("admin");
+    } catch (cause) {
+      setLoginError(cause instanceof Error ? cause.message : "Accesso non riuscito.");
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = () => {
+    clearAdminToken();
+    setAdminToken(null);
+    setBoards([]);
+    setTemplates([]);
+    setError(null);
+    setAuthState("signed-out");
+  };
+
+  /* ------------------------------ dati board ------------------------------ */
 
   const load = useCallback(async () => {
+    if (!adminToken) return;
     try {
-      const [list, templateList] = await Promise.all([fetchBoards(), fetchTemplates()]);
+      const [list, templateList] = await Promise.all([
+        fetchBoards(adminToken),
+        fetchTemplates(),
+      ]);
       setBoards(list);
       setTemplates(templateList);
       setError(null);
@@ -45,18 +123,25 @@ export default function Home() {
       setLoading(false);
       setTemplatesLoading(false);
     }
-  }, []);
+  }, [adminToken]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!adminToken) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void load();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [adminToken, load]);
 
   const handleCreate = async () => {
-    if (creating) return;
+    if (!adminToken || creating) return;
     setCreating(true);
     setError(null);
     try {
-      const board = await createBoard();
+      const board = await createBoard(adminToken);
       router.push(`/board/${board.id}`);
     } catch {
       setError("Creazione della board non riuscita.");
@@ -67,11 +152,11 @@ export default function Home() {
   };
 
   const handleCreateFromTemplate = async (template: TemplateSummary) => {
-    if (usingTemplateId) return;
+    if (!adminToken || usingTemplateId) return;
     setUsingTemplateId(template.id);
     setError(null);
     try {
-      const board = await createBoardFromTemplate(template.id, template.title);
+      const board = await createBoardFromTemplate(adminToken, template.id, template.title);
       router.push(`/board/${board.id}`);
     } catch {
       setError("Creazione della board dal template non riuscita.");
@@ -82,11 +167,12 @@ export default function Home() {
   };
 
   const handleDelete = async (board: BoardSummary) => {
+    if (!adminToken) return;
     const ok = window.confirm(`Eliminare la board "${board.title}"? L'operazione è definitiva.`);
     if (!ok) return;
     setBoards((prev) => prev.filter((b) => b.id !== board.id));
     try {
-      await deleteBoard(board.id);
+      await deleteBoard(adminToken, board.id);
     } catch {
       setError("Eliminazione non riuscita.");
       void load();
@@ -94,16 +180,77 @@ export default function Home() {
   };
 
   const handleDeleteTemplate = async (template: TemplateSummary) => {
+    if (!adminToken) return;
     const ok = window.confirm(`Eliminare il template "${template.title}"? L'operazione è definitiva.`);
     if (!ok) return;
     setTemplates((prev) => prev.filter((item) => item.id !== template.id));
     try {
-      await deleteTemplate(template.id);
+      await deleteTemplate(adminToken, template.id);
     } catch {
       setError("Eliminazione del template non riuscita.");
       void load();
     }
   };
+
+  if (authState === "checking") {
+    return (
+      <div className="min-h-screen bg-neutral-50 flex items-center justify-center">
+        <div className="flex items-center gap-2 text-sm text-neutral-500">
+          <Loader2 size={16} className="animate-spin" /> Verifica accesso…
+        </div>
+      </div>
+    );
+  }
+
+  if (authState === "signed-out") {
+    return (
+      <div className="min-h-screen bg-neutral-50 flex items-center justify-center px-6">
+        <div className="w-full max-w-sm">
+          <div className="flex flex-col items-center text-center">
+            <Image src="/logo.png" alt="" width={48} height={48} priority className="h-12 w-12" />
+            <h1 className="mt-3 text-2xl font-bold tracking-tight text-neutral-900">Murazo</h1>
+            <p className="mt-1 text-sm text-neutral-600">
+              Accedi come amministratore per creare e gestire le board.
+            </p>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleLogin();
+            }}
+            className="mt-6 rounded-2xl border border-neutral-200 bg-white p-5 shadow-sm"
+          >
+            <label htmlFor="admin-password" className="flex items-center gap-2 text-xs font-medium text-neutral-600">
+              <Lock size={14} /> Password amministratore
+            </label>
+            <input
+              id="admin-password"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              autoFocus
+              className="mt-1.5 w-full rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm text-neutral-900 outline-none focus:border-neutral-400 focus:bg-white focus:ring-2 focus:ring-neutral-900/10"
+            />
+            {loginError && <p className="mt-2 text-xs text-red-600">{loginError}</p>}
+            <button
+              type="submit"
+              disabled={loggingIn || password.length === 0}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              {loggingIn && <Loader2 size={15} className="animate-spin" />}
+              Entra
+            </button>
+          </form>
+
+          <p className="mt-4 text-center text-xs leading-relaxed text-neutral-500">
+            Gli ospiti non devono accedere: apri il link di una board per partecipare.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-neutral-50">
@@ -126,15 +273,26 @@ export default function Home() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleCreate()}
-            disabled={creating}
-            className="flex items-center gap-2 px-4 py-2.5 bg-neutral-900 text-white text-sm font-medium rounded-xl hover:bg-neutral-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
-          >
-            {creating ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
-            Nuova board
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Esci dall'area amministratore"
+              className="flex items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-2.5 text-sm font-medium text-neutral-600 transition-colors hover:bg-neutral-50 hover:text-neutral-900 cursor-pointer"
+            >
+              <LogOut size={15} />
+              Esci
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCreate()}
+              disabled={creating}
+              className="flex items-center gap-2 px-4 py-2.5 bg-neutral-900 text-white text-sm font-medium rounded-xl hover:bg-neutral-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              {creating ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+              Nuova board
+            </button>
+          </div>
         </header>
 
         {error && (

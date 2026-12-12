@@ -1,5 +1,6 @@
 import type { CanvasElement } from "@/types";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
+import { adminOnlyRejection } from "@/lib/board-auth";
 import { deleteBoard, getBoard, saveBoard } from "@/lib/db";
 import { isCanvasElement } from "@/lib/element-validation";
 
@@ -17,6 +18,9 @@ export async function PUT(request: Request, { params }: Ctx) {
   if (csrf) return csrf;
   const invalidType = jsonContentTypeRejection(request);
   if (invalidType) return invalidType;
+
+  const forbidden = adminOnlyRejection(request);
+  if (forbidden) return forbidden;
 
   const { id } = await params;
   const body = await request.json().catch(() => null);
@@ -51,6 +55,9 @@ export async function PUT(request: Request, { params }: Ctx) {
 export async function DELETE(request: Request, { params }: Ctx) {
   const csrf = crossOriginRejection(request);
   if (csrf) return csrf;
+
+  const forbidden = adminOnlyRejection(request);
+  if (forbidden) return forbidden;
 
   const { id } = await params;
   const removed = deleteBoard(id);

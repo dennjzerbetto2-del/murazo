@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { useBoardStore } from "@/store/useBoardStore";
 import { copyImagesToClipboard } from "@/lib/images-client";
+import { markSystemClipboard, setElementClipboard } from "@/lib/element-clipboard";
+import { isOwnedByViewer } from "@/lib/ownership";
 import { lineAngleDeg, lineEndpoints, lineLength } from "@/lib/line-geometry";
 import type {
   StickyElement,
@@ -39,12 +41,41 @@ const stickyColors = [
 ];
 
 export default function PropertiesPanel() {
-  const { elements, selectedIds, updateElement, bringToFront, sendToBack, bringForward, sendBackward } = useBoardStore();
+  const { elements, selectedIds, updateElement, bringToFront, sendToBack, bringForward, sendBackward, role, guestId } =
+    useBoardStore();
   const [copyState, setCopyState] = useState<"idle" | "ok" | "error">("idle");
+  const [copied, setCopied] = useState(false);
 
   if (selectedIds.length !== 1) return null;
   const el = elements[selectedIds[0]];
   if (!el) return null;
+
+  if (!isOwnedByViewer(el, role, guestId)) {
+    return (
+      <div className="absolute top-4 right-4 z-50 w-56 rounded-xl border border-neutral-200 bg-white p-3 shadow-lg">
+        <div className="text-sm font-medium text-neutral-700">Elemento di un altro partecipante</div>
+        <p className="mt-1 text-xs leading-relaxed text-neutral-500">
+          Puoi copiarlo e incollarlo per creare una tua copia, ma non modificarlo né eliminarlo.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setElementClipboard([el]);
+            markSystemClipboard();
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          }}
+          className="mt-3 flex w-full items-center justify-center gap-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-xs text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+        >
+          {copied ? <Check size={14} /> : <Copy size={14} />}
+          {copied ? "Copiato!" : "Copia elemento"}
+        </button>
+        <p className="mt-2 text-[10px] leading-tight text-neutral-400">
+          Oppure premi Ctrl/Cmd + C e poi Ctrl/Cmd + V sulla board.
+        </p>
+      </div>
+    );
+  }
 
   if (el.type === "sticky") {
     const sticky = el as StickyElement;

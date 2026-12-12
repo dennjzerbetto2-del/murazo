@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LayoutTemplate, Loader2, Plus, Save, Trash2 } from "lucide-react";
 import { useBoardStore } from "@/store/useBoardStore";
+import { readAdminToken } from "@/lib/admin-client";
 import { createTemplate, deleteTemplate, fetchTemplate, fetchTemplates } from "@/lib/templates-client";
 import { instantiateTemplate } from "@/lib/template-elements";
 import type { CanvasElement } from "@/types";
@@ -10,6 +11,8 @@ import type { TemplateSummary } from "@/types/api";
 
 export default function TemplateMenu() {
   const boardTitle = useBoardStore((s) => s.boardTitle);
+  const role = useBoardStore((s) => s.role);
+  const isAdmin = role === "admin";
   const [open, setOpen] = useState(false);
   const [templates, setTemplates] = useState<TemplateSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -64,6 +67,11 @@ export default function TemplateMenu() {
 
   const handleSave = async () => {
     if (saving) return;
+    const token = readAdminToken();
+    if (!token) {
+      setError("Solo l'amministratore può salvare template.");
+      return;
+    }
 
     const state = useBoardStore.getState();
     const elements = state.order
@@ -78,7 +86,7 @@ export default function TemplateMenu() {
     setSaving(true);
     setError(null);
     try {
-      const created = await createTemplate({
+      const created = await createTemplate(token, {
         title: name.trim() || state.boardTitle,
         elements,
       });
@@ -126,13 +134,18 @@ export default function TemplateMenu() {
 
   const handleDelete = async (template: TemplateSummary) => {
     if (busyId) return;
+    const token = readAdminToken();
+    if (!token) {
+      setError("Solo l'amministratore può eliminare i template.");
+      return;
+    }
     const ok = window.confirm(`Eliminare il template "${template.title}"? L'operazione è definitiva.`);
     if (!ok) return;
 
     setBusyId(template.id);
     setError(null);
     try {
-      await deleteTemplate(template.id);
+      await deleteTemplate(token, template.id);
       setTemplates((prev) => prev.filter((item) => item.id !== template.id));
       if (notice) setNotice(null);
     } catch {
@@ -210,53 +223,61 @@ export default function TemplateMenu() {
                       </span>
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(template)}
-                    disabled={busyId !== null}
-                    title={`Elimina "${template.title}"`}
-                    className="shrink-0 rounded-md p-1.5 text-neutral-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(template)}
+                      disabled={busyId !== null}
+                      title={`Elimina "${template.title}"`}
+                      className="shrink-0 rounded-md p-1.5 text-neutral-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
                 </div>
               ))
             )}
           </div>
 
-          <div className="mt-3 border-t border-neutral-200 pt-3">
-            <label htmlFor="template-name" className="text-[11px] text-neutral-500">
-              Salva la board come template
-            </label>
-            <div className="mt-1 flex gap-1">
-              <input
-                id="template-name"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void handleSave();
-                  }
-                }}
-                placeholder="Nome del template"
-                spellCheck={false}
-                className="min-w-0 flex-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-xs text-neutral-800 outline-none focus:ring-2 focus:ring-neutral-900/10"
-              />
-              <button
-                type="button"
-                onClick={() => void handleSave()}
-                disabled={saving}
-                title="Salva template"
-                className="flex items-center justify-center rounded-lg bg-neutral-900 px-2.5 text-white hover:bg-neutral-800 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
-              >
-                {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-              </button>
+          {isAdmin ? (
+            <div className="mt-3 border-t border-neutral-200 pt-3">
+              <label htmlFor="template-name" className="text-[11px] text-neutral-500">
+                Salva la board come template
+              </label>
+              <div className="mt-1 flex gap-1">
+                <input
+                  id="template-name"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void handleSave();
+                    }
+                  }}
+                  placeholder="Nome del template"
+                  spellCheck={false}
+                  className="min-w-0 flex-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-xs text-neutral-800 outline-none focus:ring-2 focus:ring-neutral-900/10"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSave()}
+                  disabled={saving}
+                  title="Salva template"
+                  className="flex items-center justify-center rounded-lg bg-neutral-900 px-2.5 text-white hover:bg-neutral-800 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                </button>
+              </div>
+              <p className="mt-1 text-[10px] leading-tight text-neutral-400">
+                Il template contiene tutti gli elementi della board, immagini incluse.
+              </p>
             </div>
-            <p className="mt-1 text-[10px] leading-tight text-neutral-400">
-              Il template contiene tutti gli elementi della board, immagini incluse.
+          ) : (
+            <p className="mt-3 border-t border-neutral-200 pt-3 text-[10px] leading-tight text-neutral-400">
+              Solo l&apos;amministratore può salvare o eliminare i template.
             </p>
-          </div>
+          )}
         </div>
       )}
     </div>

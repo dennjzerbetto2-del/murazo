@@ -1,6 +1,7 @@
 "use client";
 
 import { nanoid } from "nanoid";
+import { isOwnedByViewer } from "@/lib/ownership";
 import { useBoardStore } from "@/store/useBoardStore";
 import type { BoardEvent, BoardEventOp, BoardOp, BoardOpsRequest, BoardOpsResponse } from "@/types/sync";
 
@@ -64,7 +65,7 @@ function applyOp(op: BoardEventOp): void {
  * server conferma un batch, le operazioni ancora pendenti vengono rimosse e
  * si riapplica l'ultimo evento ricevuto per quella chiave, se è più recente.
  */
-export function startBoardSync(boardId: string, since: number): () => void {
+export function startBoardSync(boardId: string, since: number, token: string): () => void {
   const clientId = getClientId();
   const store = useBoardStore;
 
@@ -119,7 +120,10 @@ export function startBoardSync(boardId: string, since: number): () => void {
       const payload: BoardOpsRequest = { clientId, ops: batch };
       const res = await fetch(`/api/boards/${boardId}/ops`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error(`Sync fallita (${res.status})`);
@@ -169,14 +173,23 @@ export function startBoardSync(boardId: string, since: number): () => void {
 
     // prima le cancellazioni, così le linee scollegate vengono poi aggiornate
     for (const id of Object.keys(prev.elements)) {
-      if (!state.elements[id]) ops.push({ kind: "delete", id });
+      const removed = prev.elements[id];
+      if (!state.elements[id] && isOwnedByViewer(removed, state.role, state.guestId)) {
+        ops.push({ kind: "delete", id });
+      }
     }
     for (const id of Object.keys(state.elements)) {
       const el = state.elements[id];
-      if (el !== prev.elements[id]) ops.push({ kind: "upsert", element: el });
+      if (el === prev.elements[id]) continue;
+      // le modifiche locali a elementi altrui non vengono nemmeno inviate:
+      // il server le rifiuterebbe e farebbero fallire l'intero batch
+      if (!isOwnedByViewer(el, state.role, state.guestId)) continue;
+      ops.push({ kind: "upsert", element: el });
     }
     if (state.order !== prev.order) ops.push({ kind: "order", order: state.order });
-    if (state.boardTitle !== prev.boardTitle) ops.push({ kind: "title", title: state.boardTitle });
+    if (state.boardTitle !== prev.boardTitle && state.role === "admin") {
+      ops.push({ kind: "title", title: state.boardTitle });
+    }
 
     if (ops.length === 0) return;
 
@@ -251,7 +264,10 @@ export function startBoardSync(boardId: string, since: number): () => void {
     try {
       void fetch(`/api/boards/${boardId}/ops`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify(payload),
         keepalive: true,
       }).catch(() => {});

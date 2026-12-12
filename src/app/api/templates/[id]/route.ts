@@ -1,4 +1,5 @@
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
+import { adminOnlyRejection } from "@/lib/board-auth";
 import { deleteTemplate, getTemplate, renameTemplate } from "@/lib/db";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -16,6 +17,9 @@ export async function PATCH(request: Request, { params }: Ctx) {
   const invalidType = jsonContentTypeRejection(request);
   if (invalidType) return invalidType;
 
+  const forbidden = adminOnlyRejection(request);
+  if (forbidden) return forbidden;
+
   const { id } = await params;
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object" || typeof body.title !== "string") {
@@ -30,6 +34,9 @@ export async function PATCH(request: Request, { params }: Ctx) {
 export async function DELETE(request: Request, { params }: Ctx) {
   const csrf = crossOriginRejection(request);
   if (csrf) return csrf;
+
+  const forbidden = adminOnlyRejection(request);
+  if (forbidden) return forbidden;
 
   const { id } = await params;
   const removed = deleteTemplate(id);

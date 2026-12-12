@@ -13,6 +13,12 @@ export interface BaseElement {
   rotation?: number;
   selected?: boolean;
   locked?: boolean;
+  /**
+   * Identità del creatore: `admin` per l'amministratore, l'id opaco della
+   * sessione ospite altrimenti. Gli elementi storici senza proprietario sono
+   * considerati dell'amministratore.
+   */
+  ownerId?: string;
 }
 
 export interface StickyElement extends BaseElement {
