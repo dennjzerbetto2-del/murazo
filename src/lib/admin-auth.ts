@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { scryptSync, timingSafeEqual } from "node:crypto";
 
 /**
  * Password dell'amministratore.
@@ -13,8 +13,28 @@ function adminPassword(): string {
   return process.env.MURAZO_ADMIN_PASSWORD?.trim() || DEFAULT_ADMIN_PASSWORD;
 }
 
-function hashToken(token: string): Buffer {
-  return createHash("sha256").update(token).digest();
+/**
+ * Derivazione del token dalla password.
+ *
+ * Il token deve essere deterministico per restare valido tra riavvii e
+ * richieste, quindi si usa scrypt con salt e parametri fissi invece di un hash
+ * veloce: un eventuale dump o un tentativo di forza bruta offline paga il
+ * costo della KDF. La cache evita di ricalcolarla a ogni richiesta.
+ */
+const TOKEN_SALT = "murazo:admin-token:v1";
+const TOKEN_KEY_LENGTH = 32;
+const SCRYPT_OPTIONS = { N: 16384, r: 8, p: 1 } as const;
+
+let cachedPassword: string | null = null;
+let cachedToken: string | null = null;
+
+function adminToken(): string {
+  const password = adminPassword();
+  if (cachedToken !== null && cachedPassword === password) return cachedToken;
+
+  cachedToken = scryptSync(password, TOKEN_SALT, TOKEN_KEY_LENGTH, SCRYPT_OPTIONS).toString("base64url");
+  cachedPassword = password;
+  return cachedToken;
 }
 
 /**
@@ -22,7 +42,7 @@ function hashToken(token: string): Buffer {
  * automaticamente tutti i token emessi in precedenza.
  */
 export function createAdminToken(): string {
-  return createHash("sha256").update(`murazo-admin:${adminPassword()}`).digest("base64url");
+  return adminToken();
 }
 
 /** Confronto a tempo costante tra la password inviata e quella configurata. */
@@ -35,5 +55,8 @@ export function verifyAdminPassword(password: string): boolean {
 
 export function verifyAdminToken(token: string): boolean {
   if (!token) return false;
-  return timingSafeEqual(hashToken(token), hashToken(createAdminToken()));
+  const expected = Buffer.from(adminToken());
+  const provided = Buffer.from(token);
+  if (expected.length !== provided.length) return false;
+  return timingSafeEqual(expected, provided);
 }
