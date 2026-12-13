@@ -6,6 +6,7 @@ import CanvasBoard from "@/components/canvas/CanvasBoard";
 import Toolbar from "@/components/ui/Toolbar";
 import PropertiesPanel from "@/components/ui/PropertiesPanel";
 import BoardHeader from "@/components/ui/BoardHeader";
+import BoardTimer from "@/components/ui/BoardTimer";
 import NamePrompt from "@/components/ui/NamePrompt";
 import { useBoardStore } from "@/store/useBoardStore";
 import {
@@ -150,6 +151,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
           title: board.title,
           viewport: readLocalViewport(boardId) ?? board.viewport,
           elements: board.elements,
+          timer: board.timer,
         });
         boardRevRef.current = board.rev;
         setLoadedBoardId(boardId);
@@ -304,6 +306,11 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
       <CanvasBoard />
       <BoardHeader sessions={sessions} currentSessionId={sessionId} onRename={handleRename} />
       <Toolbar />
+      <BoardTimer
+        key={boardId ?? ""}
+        boardId={boardId ?? ""}
+        getToken={() => boardTokenRef.current ?? ""}
+      />
       <PropertiesPanel />
       {!hasName && <NamePrompt onSubmit={handleNameSubmit} />}
     </div>
