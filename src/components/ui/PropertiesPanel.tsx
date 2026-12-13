@@ -5,6 +5,8 @@ import { useBoardStore } from "@/store/useBoardStore";
 import { copyImagesToClipboard } from "@/lib/images-client";
 import { markSystemClipboard, setElementClipboard } from "@/lib/element-clipboard";
 import { isOwnedByViewer } from "@/lib/ownership";
+import { isElementRedacted } from "@/lib/timer";
+import { useTimerNow } from "@/lib/use-timer-now";
 import { lineAngleDeg, lineEndpoints, lineLength } from "@/lib/line-geometry";
 import type {
   StickyElement,
@@ -41,16 +43,41 @@ const stickyColors = [
 ];
 
 export default function PropertiesPanel() {
-  const { elements, selectedIds, updateElement, bringToFront, sendToBack, bringForward, sendBackward, role, guestId } =
-    useBoardStore();
+  const {
+    elements,
+    selectedIds,
+    updateElement,
+    bringToFront,
+    sendToBack,
+    bringForward,
+    sendBackward,
+    role,
+    guestId,
+    timer,
+  } = useBoardStore();
   const [copyState, setCopyState] = useState<"idle" | "ok" | "error">("idle");
   const [copied, setCopied] = useState(false);
+  const now = useTimerNow();
 
   if (selectedIds.length !== 1) return null;
   const el = elements[selectedIds[0]];
   if (!el) return null;
 
   if (!isOwnedByViewer(el, role, guestId)) {
+    const redacted = isElementRedacted(el, timer, role, guestId, now);
+
+    if (redacted) {
+      return (
+        <div className="absolute top-4 right-4 z-50 w-56 rounded-xl border border-neutral-200 bg-white p-3 shadow-lg">
+          <div className="text-sm font-medium text-neutral-700">Contenuto nascosto</div>
+          <p className="mt-1 text-xs leading-relaxed text-neutral-500">
+            Durante il timer i testi sono visibili solo a chi li ha scritti. Alla fine tornano
+            visibili a tutti.
+          </p>
+        </div>
+      );
+    }
+
     return (
       <div className="absolute top-4 right-4 z-50 w-56 rounded-xl border border-neutral-200 bg-white p-3 shadow-lg">
         <div className="text-sm font-medium text-neutral-700">Elemento di un altro partecipante</div>
@@ -60,6 +87,8 @@ export default function PropertiesPanel() {
         <button
           type="button"
           onClick={() => {
+            const state = useBoardStore.getState();
+            if (isElementRedacted(el, state.timer, state.role, state.guestId, Date.now())) return;
             setElementClipboard([el]);
             markSystemClipboard();
             setCopied(true);

@@ -13,6 +13,7 @@ import {
   setElementClipboard,
 } from "@/lib/element-clipboard";
 import { isOwnedByViewer } from "@/lib/ownership";
+import { isElementRedacted } from "@/lib/timer";
 import { instantiateTemplate } from "@/lib/template-elements";
 import { borderPoint, lineEndpoints, shapeCenter } from "@/lib/line-geometry";
 import type { CanvasElement, StickyElement, ShapeElement, LineElement, FrameElement, ImageElement, TextElement, LineStyle } from "@/types";
@@ -352,6 +353,7 @@ function TextNode({
   el,
   draggable,
   editing,
+  hidden,
   onSelect,
   onEdit,
   onUpdate,
@@ -359,6 +361,8 @@ function TextNode({
   el: TextElement;
   draggable: boolean;
   editing: boolean;
+  /** Contenuto riservato: il timer lo nasconde ai non autori. */
+  hidden: boolean;
   onSelect: () => void;
   onEdit: () => void;
   onUpdate: (updates: Partial<TextElement>) => void;
@@ -398,21 +402,49 @@ function TextNode({
     >
       {/* area di click, utile anche quando il testo è vuoto */}
       <Rect width={el.width} height={el.height} fill="#ffffff" opacity={0.001} />
-      {!editing && (
-        <Text
-          text={el.text}
-          width={el.width}
-          height={el.height}
-          fontSize={el.fontSize}
-          fontFamily="Arial, Helvetica, sans-serif"
-          fontStyle={fontStyle}
-          textDecoration={el.underline ? "underline" : ""}
-          fill={el.fill}
-          align={el.align ?? "left"}
-          lineHeight={el.lineHeight ?? 1.3}
-          wrap="word"
-          listening={false}
-        />
+      {hidden ? (
+        <>
+          <Rect
+            width={el.width}
+            height={el.height}
+            fill="rgba(148,163,184,0.14)"
+            stroke="#cbd5e1"
+            strokeWidth={1}
+            dash={[6, 4]}
+            cornerRadius={4}
+            listening={false}
+          />
+          <Text
+            text="Testo nascosto"
+            width={el.width}
+            height={el.height}
+            fontSize={13}
+            fontFamily="Arial, Helvetica, sans-serif"
+            fontStyle="italic"
+            fill="#94a3b8"
+            align="center"
+            verticalAlign="middle"
+            wrap="word"
+            listening={false}
+          />
+        </>
+      ) : (
+        !editing && (
+          <Text
+            text={el.text}
+            width={el.width}
+            height={el.height}
+            fontSize={el.fontSize}
+            fontFamily="Arial, Helvetica, sans-serif"
+            fontStyle={fontStyle}
+            textDecoration={el.underline ? "underline" : ""}
+            fill={el.fill}
+            align={el.align ?? "left"}
+            lineHeight={el.lineHeight ?? 1.3}
+            wrap="word"
+            listening={false}
+          />
+        )
       )}
     </Group>
   );
@@ -435,6 +467,7 @@ export default function CanvasBoard() {
     pendingStickyColor,
     role,
     guestId,
+    timer,
     setViewport,
     addSticky,
     addText,
@@ -460,8 +493,20 @@ export default function CanvasBoard() {
   /** I tool che creano un elemento con un click mostrano l'anteprima sotto il mouse. */
   const creationTool = tool !== "select" && tool !== "line";
 
+  /** Orologio locale per nascondere i testi finché il timer è in esecuzione. */
+  const [timerNow, setTimerNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!timer) return;
+    const id = window.setInterval(() => setTimerNow(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [timer]);
+
   /** L'admin può modificare tutto; l'ospite solo gli elementi che ha creato. */
   const canEditElement = (el: CanvasElement) => isOwnedByViewer(el, role, guestId);
+
+  /** Contenuto testuale riservato: visibile solo al suo autore durante il timer. */
+  const isRedacted = (el: CanvasElement) =>
+    isElementRedacted(el, timer, role, guestId, timerNow);
 
   useEffect(() => {
     editingIdRef.current = editingId;
@@ -553,7 +598,9 @@ export default function CanvasBoard() {
       const state = useBoardStore.getState();
       const selected = state.selectedIds
         .map((id) => state.elements[id])
-        .filter((el): el is CanvasElement => Boolean(el));
+        .filter((el): el is CanvasElement => Boolean(el))
+        // non copiare i testi nascosti: incollarli ne rivelerebbe il contenuto
+        .filter((el) => !isElementRedacted(el, state.timer, state.role, state.guestId, Date.now()));
       if (selected.length === 0) return;
 
       e.preventDefault();
@@ -661,6 +708,7 @@ export default function CanvasBoard() {
 
   const startEdit = (el: StickyElement | FrameElement | TextElement) => {
     if (!canEditElement(el)) return;
+    if (isRedacted(el)) return;
     const stage = stageRef.current;
     const x = stage.x() + el.x * viewport.scale;
     const y = stage.y() + el.y * viewport.scale;
@@ -881,7 +929,7 @@ export default function CanvasBoard() {
                   key={s.id}
                   x={s.x}
                   y={s.y}
-                  draggable={tool === "select" && !editingId && canEditElement(s)}
+                  draggable={tool === "select" && !editingId && canEditElement(s) && !isRedacted(s)}
                   onClick={(e) => { e.cancelBubble = true; if (tool === "select") select([s.id]); }}
                   onDblClick={(e) => { e.cancelBubble = true; if (tool === "select") startEdit(s); }}
                   onDragMove={(e) => updateElement(s.id, { x: e.target.x(), y: e.target.y() })}
@@ -901,19 +949,36 @@ export default function CanvasBoard() {
                   }}
                 >
                   <Rect width={s.width} height={s.height} fill={s.color} shadowColor="black" shadowBlur={6} shadowOpacity={0.15} shadowOffsetY={2} cornerRadius={4} />
-                  {editingId !== s.id && (
-                    <Text
-                      text={s.text}
-                      x={12}
-                      y={12}
-                      width={s.width - 24}
-                      height={s.height - 24}
-                      fontSize={14}
-                      fill="#1e293b"
-                      wrap="word"
-                      lineHeight={1.4}
-                    />
-                  )}
+                  {editingId !== s.id &&
+                    (isRedacted(s) ? (
+                      <Text
+                        text="Testo nascosto"
+                        x={12}
+                        y={12}
+                        width={s.width - 24}
+                        height={s.height - 24}
+                        fontSize={14}
+                        fontStyle="italic"
+                        fill="#94a3b8"
+                        align="center"
+                        verticalAlign="middle"
+                        wrap="word"
+                        lineHeight={1.4}
+                        listening={false}
+                      />
+                    ) : (
+                      <Text
+                        text={s.text}
+                        x={12}
+                        y={12}
+                        width={s.width - 24}
+                        height={s.height - 24}
+                        fontSize={14}
+                        fill="#1e293b"
+                        wrap="word"
+                        lineHeight={1.4}
+                      />
+                    ))}
                 </Group>
               );
             }
@@ -954,8 +1019,9 @@ export default function CanvasBoard() {
                 <TextNode
                   key={t.id}
                   el={t}
-                  draggable={tool === "select" && !editingId && canEditElement(t)}
+                  draggable={tool === "select" && !editingId && canEditElement(t) && !isRedacted(t)}
                   editing={editingId === t.id}
+                  hidden={isRedacted(t)}
                   onSelect={() => {
                     if (tool === "select") select([t.id]);
                   }}

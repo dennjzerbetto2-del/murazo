@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Download, FileCode2, FileDown, Loader2 } from "lucide-react";
 import { useBoardStore } from "@/store/useBoardStore";
 import { exportBoardAsPdf, exportBoardAsSvg } from "@/lib/export-board";
+import { isTimerActive } from "@/lib/timer";
 
 type ExportFormat = "svg" | "pdf";
 
@@ -37,6 +38,12 @@ export default function ExportMenu() {
     const state = useBoardStore.getState();
     if (state.order.length === 0) {
       setError("La board è vuota: aggiungi almeno un elemento prima di esportare.");
+      return;
+    }
+
+    // l'esportazione conterrebbe anche i testi che il timer nasconde ai non autori
+    if (state.timer?.hideTexts && isTimerActive(state.timer, Date.now())) {
+      setError("Durante il timer con i testi nascosti l'esportazione non è disponibile.");
       return;
     }
 

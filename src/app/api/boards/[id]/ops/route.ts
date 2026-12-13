@@ -27,6 +27,9 @@ function isBoardOp(value: unknown): value is BoardOp {
       );
     case "title":
       return typeof op.title === "string" && op.title.length <= 500;
+    case "timer":
+      // il timer passa solo dall'endpoint dedicato, che usa l'orologio del server
+      return false;
     default:
       return false;
   }

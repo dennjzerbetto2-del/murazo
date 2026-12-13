@@ -40,6 +40,7 @@ function compactReplay(events: BoardEvent[]): BoardEvent[] {
   const latestElement = new Map<string, BoardEvent>();
   let latestTitle: BoardEvent | null = null;
   let latestOrder: BoardEvent | null = null;
+  let latestTimer: BoardEvent | null = null;
 
   for (const event of events) {
     const { op } = event;
@@ -47,12 +48,14 @@ function compactReplay(events: BoardEvent[]): BoardEvent[] {
     else if (op.kind === "delete") latestElement.set(op.id, event);
     else if (op.kind === "title") latestTitle = event;
     else if (op.kind === "order") latestOrder = event;
+    else if (op.kind === "timer") latestTimer = event;
   }
 
   const keep = new Set<number>();
   for (const event of latestElement.values()) keep.add(event.seq);
   if (latestTitle) keep.add(latestTitle.seq);
   if (latestOrder) keep.add(latestOrder.seq);
+  if (latestTimer) keep.add(latestTimer.seq);
 
   return events.filter((event) => keep.has(event.seq));
 }
@@ -130,6 +133,7 @@ export async function GET(request: Request, { params }: Ctx) {
               elements: board.elements,
               order: board.elements.map((el) => el.id),
               title: board.title,
+              timer: board.timer,
             },
           };
           lastSent = Math.max(lastSent, board.rev);
