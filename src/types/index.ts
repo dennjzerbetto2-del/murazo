@@ -103,3 +103,17 @@ export interface BoardState {
   selectedIds: string[];
   viewport: { x: number; y: number; scale: number };
 }
+
+/**
+ * Timer condiviso della board. `endsAt` è l'istante (epoch ms) in cui scade:
+ * ogni client calcola il tempo rimanente localmente, quindi non serve
+ * sincronizzare i singoli tick. `hideTexts` nasconde i contenuti testuali ai
+ * partecipanti che non li hanno scritti finché il timer è in esecuzione.
+ */
+export interface BoardTimer {
+  id: string;
+  startedAt: number;
+  endsAt: number;
+  durationMs: number;
+  hideTexts: boolean;
+}

@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import { BLOCKED_IMAGE_SRC, isSafeImageSource, withSafeImageSource } from "@/lib/image-source";
 import { ADMIN_OWNER_ID, isOwnedByViewer } from "@/lib/ownership";
 import type {
+  BoardTimer,
   CanvasElement,
   StickyElement,
   ShapeElement,
@@ -34,6 +35,8 @@ interface BoardStore {
   /** Ruolo del visitatore: l'admin modifica tutto, l'ospite solo i suoi elementi. */
   role: BoardRole;
   guestId: string | null;
+  /** Timer condiviso impostato dall'amministratore. */
+  timer: BoardTimer | null;
 
   setIdentity: (role: BoardRole, guestId: string | null) => void;
   hydrateBoard: (data: {
@@ -41,6 +44,7 @@ interface BoardStore {
     title: string;
     viewport?: { x: number; y: number; scale: number };
     elements: CanvasElement[];
+    timer?: BoardTimer | null;
   }) => void;
   setBoardTitle: (title: string) => void;
   setSaveStatus: (status: SaveStatus) => void;
@@ -58,11 +62,13 @@ interface BoardStore {
   applyRemoteDelete: (id: string) => void;
   applyRemoteOrder: (order: string[]) => void;
   applyRemoteTitle: (title: string) => void;
+  applyRemoteTimer: (timer: BoardTimer | null) => void;
   /** Sostituisce lo stato con uno snapshot completo inviato dal server. */
   applyRemoteReset: (snapshot: {
     elements: CanvasElement[];
     order: string[];
     title: string;
+    timer: BoardTimer | null;
   }) => void;
   select: (ids: string[], add?: boolean) => void;
   clearSelection: () => void;
@@ -174,10 +180,11 @@ export const useBoardStore = create<BoardStore>((set) => ({
   lastSavedAt: null,
   role: "guest",
   guestId: null,
+  timer: null,
 
   setIdentity: (role, guestId) => set({ role, guestId }),
 
-  hydrateBoard: ({ id, title, viewport, elements }) =>
+  hydrateBoard: ({ id, title, viewport, elements, timer }) =>
     set(() => {
       const map: Record<string, CanvasElement> = {};
       const order: string[] = [];
@@ -192,6 +199,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
         order,
         selectedIds: [],
         viewport: viewport ?? { x: 0, y: 0, scale: 1 },
+        timer: timer ?? null,
         saveStatus: "saved",
         lastSavedAt: Date.now(),
       };
@@ -274,7 +282,9 @@ export const useBoardStore = create<BoardStore>((set) => ({
 
   applyRemoteTitle: (title) => set({ boardTitle: title }),
 
-  applyRemoteReset: ({ elements, order, title }) =>
+  applyRemoteTimer: (timer) => set({ timer }),
+
+  applyRemoteReset: ({ elements, order, title, timer }) =>
     set((state) => {
       const map: Record<string, CanvasElement> = {};
       for (const el of elements) map[el.id] = withSafeImageSource(el);
@@ -298,6 +308,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
         elements: map,
         order: nextOrder,
         boardTitle: title,
+        timer,
         selectedIds: state.selectedIds.filter((id) => Boolean(map[id])),
       };
     }),

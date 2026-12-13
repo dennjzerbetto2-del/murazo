@@ -1,4 +1,4 @@
-import type { CanvasElement } from "@/types";
+import type { BoardTimer, CanvasElement } from "@/types";
 
 export interface BoardSummary {
   id: string;
@@ -13,6 +13,8 @@ export interface BoardDetail {
   title: string;
   viewport: { x: number; y: number; scale: number };
   elements: CanvasElement[];
+  /** Timer condiviso attivo (o scaduto) sulla board. */
+  timer: BoardTimer | null;
   /** Ultimo `seq` dell'op log al momento della lettura. */
   rev: number;
   createdAt: number;

@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import { nanoid } from "nanoid";
-import type { CanvasElement } from "@/types";
+import type { BoardTimer, CanvasElement } from "@/types";
 import type { BoardDetail, BoardSummary, CreatedSession, SessionInfo, TemplateDetail, TemplateSummary } from "@/types/api";
 import type { BoardEvent, BoardOp } from "@/types/sync";
 import { instantiateTemplateAt } from "@/lib/template-elements";
@@ -29,6 +29,7 @@ function ensureSchema(db: DatabaseSync) {
       id         TEXT PRIMARY KEY,
       title      TEXT NOT NULL,
       viewport   TEXT NOT NULL DEFAULT '{"x":0,"y":0,"scale":1}',
+      timer      TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -87,6 +88,12 @@ function ensureSchema(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS idx_board_ops_board ON board_ops(board_id, seq);
   `);
 
+  // migrazione per i database creati prima dell'introduzione del timer
+  const boardColumns = db.prepare("PRAGMA table_info(boards)").all() as Row[];
+  if (!boardColumns.some((column) => String(column.name) === "timer")) {
+    db.exec("ALTER TABLE boards ADD COLUMN timer TEXT");
+  }
+
   // migrazione per i database creati prima dell'introduzione degli avatar
   const sessionColumns = db.prepare("PRAGMA table_info(sessions)").all() as Row[];
   if (!sessionColumns.some((column) => String(column.name) === "avatar")) {
@@ -144,9 +151,34 @@ export function listBoards(): BoardSummary[] {
   }));
 }
 
+function parseTimer(raw: unknown): BoardTimer | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<BoardTimer>;
+    if (
+      typeof parsed.id !== "string" ||
+      typeof parsed.startedAt !== "number" ||
+      typeof parsed.endsAt !== "number" ||
+      typeof parsed.durationMs !== "number" ||
+      typeof parsed.hideTexts !== "boolean"
+    ) {
+      return null;
+    }
+    return {
+      id: parsed.id,
+      startedAt: parsed.startedAt,
+      endsAt: parsed.endsAt,
+      durationMs: parsed.durationMs,
+      hideTexts: parsed.hideTexts,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function getBoard(id: string): BoardDetail | null {
   const row = getDb()
-    .prepare("SELECT id, title, viewport, created_at, updated_at FROM boards WHERE id = ?")
+    .prepare("SELECT id, title, viewport, timer, created_at, updated_at FROM boards WHERE id = ?")
     .get(id) as Row | undefined;
   if (!row) return null;
 
@@ -170,6 +202,7 @@ export function getBoard(id: string): BoardDetail | null {
     title: String(row.title),
     viewport,
     elements: elementRows.map((r) => JSON.parse(String(r.data)) as CanvasElement),
+    timer: parseTimer(row.timer),
     rev,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -195,6 +228,7 @@ export function createBoard(title = "Board senza titolo", id = nanoid()): BoardD
     title,
     viewport: { x: 0, y: 0, scale: 1 },
     elements: [],
+    timer: null,
     rev: 0,
     createdAt: now,
     updatedAt: now,
@@ -493,6 +527,14 @@ function applyOpToDb(
       op.order.forEach((id, index) => update.run(index, boardId, id));
       return { op, ignored: false };
     }
+    case "timer":
+      // il timer condiviso è una prerogativa dell'amministratore
+      if (principal.kind !== "admin") throw new ForbiddenOpError();
+      db.prepare("UPDATE boards SET timer = ? WHERE id = ?").run(
+        op.timer ? JSON.stringify(op.timer) : null,
+        boardId
+      );
+      return { op, ignored: false };
     case "title":
       // solo l'amministratore può rinominare la board
       if (principal.kind !== "admin") throw new ForbiddenOpError();

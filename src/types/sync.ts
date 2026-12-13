@@ -1,11 +1,12 @@
-import type { CanvasElement } from "@/types";
+import type { BoardTimer, CanvasElement } from "@/types";
 
 /** Operazione incrementale applicata a una board. */
 export type BoardOp =
   | { kind: "upsert"; element: CanvasElement }
   | { kind: "delete"; id: string }
   | { kind: "order"; order: string[] }
-  | { kind: "title"; title: string };
+  | { kind: "title"; title: string }
+  | { kind: "timer"; timer: BoardTimer | null };
 
 /**
  * Snapshot completo inviato dal server quando il client è troppo indietro
@@ -17,6 +18,7 @@ export interface BoardResetOp {
   elements: CanvasElement[];
   order: string[];
   title: string;
+  timer: BoardTimer | null;
 }
 
 /** Operazione presente nel flusso SSE: le operazioni dei client più il reset. */

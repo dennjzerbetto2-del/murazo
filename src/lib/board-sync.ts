@@ -47,8 +47,16 @@ function applyOp(op: BoardEventOp): void {
     case "title":
       state.applyRemoteTitle(op.title);
       break;
+    case "timer":
+      state.applyRemoteTimer(op.timer);
+      break;
     case "reset":
-      state.applyRemoteReset({ elements: op.elements, order: op.order, title: op.title });
+      state.applyRemoteReset({
+        elements: op.elements,
+        order: op.order,
+        title: op.title,
+        timer: op.timer,
+      });
       break;
   }
 }
