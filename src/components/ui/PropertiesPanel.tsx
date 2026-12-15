@@ -8,6 +8,8 @@ import { isOwnedByViewer } from "@/lib/ownership";
 import { isElementRedacted } from "@/lib/timer";
 import { useTimerNow } from "@/lib/use-timer-now";
 import { lineAngleDeg, lineEndpoints, lineLength } from "@/lib/line-geometry";
+import EmojiPicker from "@/components/ui/EmojiPicker";
+import { isEmojiOnlyText } from "@/lib/emojis";
 import type {
   StickyElement,
   ShapeElement,
@@ -126,6 +128,19 @@ export default function PropertiesPanel() {
             />
           ))}
         </div>
+        <div className="text-xs text-neutral-500 mt-1">Emoji</div>
+        <EmojiPicker
+          label="Aggiungi emoji"
+          placement="bottom-right"
+          onSelect={(emoji) =>
+            updateElement(sticky.id, {
+              text: sticky.text
+                ? `${sticky.text}${sticky.text.endsWith(" ") ? "" : " "}${emoji}`
+                : emoji,
+            })
+          }
+          triggerClassName="flex w-full items-center justify-center gap-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-xs text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+        />
         <div className="text-xs text-neutral-500 mt-1">Livello</div>
         <div className="flex gap-1">
           <button type="button" onClick={() => bringToFront(sticky.id)} className="flex-1 px-2 py-1 text-xs rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center gap-1 text-neutral-700"><ArrowUpToLine size={14} /> Primo piano</button>
@@ -153,14 +168,22 @@ export default function PropertiesPanel() {
               : "Ellisse"}
         </div>
         <div className="text-xs text-neutral-500">Emoticon</div>
-        <input
-          type="text"
-          value={s.emoji ?? ""}
-          onChange={(e) => updateElement(s.id, { emoji: e.target.value })}
-          placeholder="🙂"
-          maxLength={16}
-          className="w-full px-2 py-1.5 text-base text-center border border-neutral-200 rounded-lg outline-none focus:ring-2 focus:ring-neutral-900/10"
-        />
+        <div className="flex items-center gap-1">
+          <input
+            type="text"
+            value={s.emoji ?? ""}
+            onChange={(e) => updateElement(s.id, { emoji: e.target.value })}
+            placeholder="🙂"
+            maxLength={16}
+            className="min-w-0 flex-1 px-2 py-1.5 text-base text-center border border-neutral-200 rounded-lg outline-none focus:ring-2 focus:ring-neutral-900/10"
+          />
+          <EmojiPicker
+            placement="bottom-right"
+            title="Scegli un'emoticon"
+            onSelect={(emoji) => updateElement(s.id, { emoji })}
+            triggerClassName="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-neutral-200 text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900 cursor-pointer"
+          />
+        </div>
         <div className="flex flex-wrap gap-1">
           {["✅", "🙂", "😕", "🚀", "💡", "📋"].map((emoji) => (
             <button
@@ -232,6 +255,7 @@ export default function PropertiesPanel() {
 
   if (el.type === "text") {
     const t = el as TextElement;
+    const emojiElement = t.isEmoji === true || isEmojiOnlyText(t.text);
     const textColors = ["#1e293b", "#64748b", "#3b82f6", "#10b981", "#f97316", "#ec4899", "#a855f7"];
     const fontSizes = [14, 16, 20, 24, 32, 40];
     const aligns = [
@@ -241,81 +265,87 @@ export default function PropertiesPanel() {
     ];
     return (
       <div className="absolute top-4 right-4 z-50 bg-white rounded-xl shadow-lg border border-neutral-200 p-3 flex flex-col gap-2 w-56">
-        <div className="text-sm font-medium text-neutral-700">Testo</div>
-        <div className="text-xs text-neutral-500">Dimensione</div>
-        <select
-          value={t.fontSize}
-          onChange={(e) => updateElement(t.id, { fontSize: Number(e.target.value) })}
-          className="w-full px-2 py-1.5 text-sm border border-neutral-200 rounded-lg outline-none bg-white focus:ring-2 focus:ring-neutral-900/10"
-        >
-          {fontSizes.map((size) => (
-            <option key={size} value={size}>
-              {size} px
-            </option>
-          ))}
-        </select>
-        <div className="text-xs text-neutral-500 mt-1">Stile</div>
-        <div className="flex gap-1">
-          <button
-            type="button"
-            onClick={() => updateElement(t.id, { bold: !t.bold })}
-            aria-pressed={!!t.bold}
-            title="Grassetto"
-            className={`flex-1 px-2 py-1.5 rounded-lg border cursor-pointer flex items-center justify-center ${
-              t.bold
-                ? "border-neutral-900 bg-neutral-900 text-white"
-                : "border-neutral-200 text-neutral-700 hover:bg-neutral-100"
-            }`}
-          >
-            <Bold size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={() => updateElement(t.id, { italic: !t.italic })}
-            aria-pressed={!!t.italic}
-            title="Corsivo"
-            className={`flex-1 px-2 py-1.5 rounded-lg border cursor-pointer flex items-center justify-center ${
-              t.italic
-                ? "border-neutral-900 bg-neutral-900 text-white"
-                : "border-neutral-200 text-neutral-700 hover:bg-neutral-100"
-            }`}
-          >
-            <Italic size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={() => updateElement(t.id, { underline: !t.underline })}
-            aria-pressed={!!t.underline}
-            title="Sottolineato"
-            className={`flex-1 px-2 py-1.5 rounded-lg border cursor-pointer flex items-center justify-center ${
-              t.underline
-                ? "border-neutral-900 bg-neutral-900 text-white"
-                : "border-neutral-200 text-neutral-700 hover:bg-neutral-100"
-            }`}
-          >
-            <Underline size={14} />
-          </button>
-          {aligns.map((a) => {
-            const Icon = a.icon;
-            const active = (t.align ?? "left") === a.id;
-            return (
+        <div className="text-sm font-medium text-neutral-700">
+          {emojiElement ? "Emoticon" : "Testo"}
+        </div>
+        {!emojiElement && (
+          <>
+            <div className="text-xs text-neutral-500">Dimensione</div>
+            <select
+              value={t.fontSize}
+              onChange={(e) => updateElement(t.id, { fontSize: Number(e.target.value) })}
+              className="w-full px-2 py-1.5 text-sm border border-neutral-200 rounded-lg outline-none bg-white focus:ring-2 focus:ring-neutral-900/10"
+            >
+              {fontSizes.map((size) => (
+                <option key={size} value={size}>
+                  {size} px
+                </option>
+              ))}
+            </select>
+            <div className="text-xs text-neutral-500 mt-1">Stile</div>
+            <div className="flex gap-1">
               <button
-                key={a.id}
                 type="button"
-                onClick={() => updateElement(t.id, { align: a.id })}
-                aria-pressed={active}
-                title={a.label}
+                onClick={() => updateElement(t.id, { bold: !t.bold })}
+                aria-pressed={!!t.bold}
+                title="Grassetto"
                 className={`flex-1 px-2 py-1.5 rounded-lg border cursor-pointer flex items-center justify-center ${
-                  active
+                  t.bold
                     ? "border-neutral-900 bg-neutral-900 text-white"
                     : "border-neutral-200 text-neutral-700 hover:bg-neutral-100"
                 }`}
               >
-                <Icon size={14} />
+                <Bold size={14} />
               </button>
-            );
-          })}
-        </div>
+              <button
+                type="button"
+                onClick={() => updateElement(t.id, { italic: !t.italic })}
+                aria-pressed={!!t.italic}
+                title="Corsivo"
+                className={`flex-1 px-2 py-1.5 rounded-lg border cursor-pointer flex items-center justify-center ${
+                  t.italic
+                    ? "border-neutral-900 bg-neutral-900 text-white"
+                    : "border-neutral-200 text-neutral-700 hover:bg-neutral-100"
+                }`}
+              >
+                <Italic size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => updateElement(t.id, { underline: !t.underline })}
+                aria-pressed={!!t.underline}
+                title="Sottolineato"
+                className={`flex-1 px-2 py-1.5 rounded-lg border cursor-pointer flex items-center justify-center ${
+                  t.underline
+                    ? "border-neutral-900 bg-neutral-900 text-white"
+                    : "border-neutral-200 text-neutral-700 hover:bg-neutral-100"
+                }`}
+              >
+                <Underline size={14} />
+              </button>
+              {aligns.map((a) => {
+                const Icon = a.icon;
+                const active = (t.align ?? "left") === a.id;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => updateElement(t.id, { align: a.id })}
+                    aria-pressed={active}
+                    title={a.label}
+                    className={`flex-1 px-2 py-1.5 rounded-lg border cursor-pointer flex items-center justify-center ${
+                      active
+                        ? "border-neutral-900 bg-neutral-900 text-white"
+                        : "border-neutral-200 text-neutral-700 hover:bg-neutral-100"
+                    }`}
+                  >
+                    <Icon size={14} />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
         <div className="text-xs text-neutral-500 mt-1">Colore</div>
         <div className="flex flex-wrap gap-1.5">
           {textColors.map((c) => (
@@ -331,6 +361,17 @@ export default function PropertiesPanel() {
             />
           ))}
         </div>
+        <div className="text-xs text-neutral-500 mt-1">Emoji</div>
+        <EmojiPicker
+          label="Aggiungi emoji"
+          placement="bottom-right"
+          onSelect={(emoji) =>
+            updateElement(t.id, {
+              text: t.text ? `${t.text}${t.text.endsWith(" ") ? "" : " "}${emoji}` : emoji,
+            })
+          }
+          triggerClassName="flex w-full items-center justify-center gap-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-xs text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+        />
         <div className="text-xs text-neutral-500 mt-1">Livello</div>
         <div className="flex gap-1">
           <button type="button" onClick={() => bringToFront(t.id)} className="flex-1 px-2 py-1 text-xs rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center gap-1 text-neutral-700"><ArrowUpToLine size={14} /> Primo piano</button>

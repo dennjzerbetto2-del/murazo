@@ -2,6 +2,7 @@ import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-securi
 import { boardPrincipalFromRequest } from "@/lib/board-auth";
 import { applyBoardOps } from "@/lib/db";
 import { isCanvasElement } from "@/lib/element-validation";
+import { isBoardComment } from "@/lib/comment-validation";
 import { publishBoardEvent } from "@/lib/board-events";
 import type { BoardOp, BoardOpsResponse } from "@/types/sync";
 
@@ -30,6 +31,18 @@ function isBoardOp(value: unknown): value is BoardOp {
     case "timer":
       // il timer passa solo dall'endpoint dedicato, che usa l'orologio del server
       return false;
+    case "comment_upsert":
+      return (
+        isBoardComment(op.comment) &&
+        (op.deletedReplyIds === undefined ||
+          (Array.isArray(op.deletedReplyIds) &&
+            op.deletedReplyIds.length <= 200 &&
+            op.deletedReplyIds.every(
+              (id) => typeof id === "string" && id.length > 0 && id.length <= 64
+            )))
+      );
+    case "comment_delete":
+      return typeof op.id === "string" && op.id.length > 0 && op.id.length <= 64;
     default:
       return false;
   }

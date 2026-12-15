@@ -15,6 +15,7 @@ import {
 import { isOwnedByViewer } from "@/lib/ownership";
 import { isElementRedacted } from "@/lib/timer";
 import { instantiateTemplate } from "@/lib/template-elements";
+import { isEmojiOnlyText } from "@/lib/emojis";
 import { borderPoint, lineEndpoints, shapeCenter } from "@/lib/line-geometry";
 import type { CanvasElement, StickyElement, ShapeElement, LineElement, FrameElement, ImageElement, TextElement, LineStyle } from "@/types";
 
@@ -369,6 +370,7 @@ function TextNode({
 }) {
   const fontStyle =
     [el.italic ? "italic" : "", el.bold ? "bold" : ""].filter(Boolean).join(" ") || "normal";
+  const emojiElement = el.isEmoji === true || isEmojiOnlyText(el.text);
 
   return (
     <Group
@@ -392,12 +394,15 @@ function TextNode({
         const sy = node.scaleY();
         node.scaleX(1);
         node.scaleY(1);
-        onUpdate({
-          x: node.x(),
-          y: node.y(),
-          width: Math.max(40, el.width * sx),
-          height: Math.max(24, el.height * sy),
-        });
+        const width = Math.max(40, el.width * sx);
+        const height = Math.max(24, el.height * sy);
+        if (emojiElement) {
+          // l'emoticon occupa il riquadro: il font cresce insieme alla forma
+          const fontSize = Math.max(8, Math.min(width, height) * (2 / 3));
+          onUpdate({ x: node.x(), y: node.y(), width, height, fontSize });
+        } else {
+          onUpdate({ x: node.x(), y: node.y(), width, height });
+        }
       }}
     >
       {/* area di click, utile anche quando il testo è vuoto */}
@@ -440,6 +445,7 @@ function TextNode({
             textDecoration={el.underline ? "underline" : ""}
             fill={el.fill}
             align={el.align ?? "left"}
+            verticalAlign={emojiElement ? "middle" : "top"}
             lineHeight={el.lineHeight ?? 1.3}
             wrap="word"
             listening={false}
@@ -477,6 +483,8 @@ export default function CanvasBoard() {
     addLine,
     select,
     clearSelection,
+    setTool,
+    setCommentDraft,
     updateElement,
   } = useBoardStore();
 
@@ -491,7 +499,7 @@ export default function CanvasBoard() {
   const [importing, setImporting] = useState(0);
   const editingIdRef = useRef<string | null>(null);
   /** I tool che creano un elemento con un click mostrano l'anteprima sotto il mouse. */
-  const creationTool = tool !== "select" && tool !== "line";
+  const creationTool = tool !== "select" && tool !== "line" && tool !== "comment";
 
   /** Orologio locale per nascondere i testi finché il timer è in esecuzione. */
   const [timerNow, setTimerNow] = useState(() => Date.now());
@@ -732,7 +740,12 @@ export default function CanvasBoard() {
     if (!editingId) return;
     const el = elements[editingId];
     if (el && el.type === "sticky") updateElement(editingId, { text: editText });
-    if (el && el.type === "text") updateElement(editingId, { text: editText });
+    if (el && el.type === "text") {
+      updateElement(editingId, {
+        text: editText,
+        isEmoji: el.isEmoji ? isEmojiOnlyText(editText) : el.isEmoji,
+      });
+    }
     if (el && el.type === "frame") updateElement(editingId, { title: editText });
     setEditingId(null);
   };
@@ -768,7 +781,14 @@ export default function CanvasBoard() {
 
   const handleMouseDown = (e: any) => {
     ctrlRef.current = !!(e?.evt?.ctrlKey || e?.evt?.metaKey);
-    if (tool !== "line" || editingId) return;
+    if (editingId) return;
+    if (tool === "comment") {
+      // il thread viene creato solo quando l'utente invia il commento
+      setCommentDraft(pointerPos());
+      setTool("select");
+      return;
+    }
+    if (tool !== "line") return;
     const raw = pointerPos();
 
     if (lineStartRef.current) {
@@ -860,7 +880,7 @@ export default function CanvasBoard() {
         onMouseLeave={hidePreview}
         style={{
           cursor:
-            tool === "line"
+            tool === "line" || tool === "comment"
               ? "crosshair"
               : tool === "text"
                 ? "text"

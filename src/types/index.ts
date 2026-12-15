@@ -88,6 +88,8 @@ export interface TextElement extends BaseElement {
   underline?: boolean;
   align?: "left" | "center" | "right";
   lineHeight?: number;
+  /** Elemento emoticon: il glifo segue la dimensione del riquadro. */
+  isEmoji?: boolean;
 }
 
 export type CanvasElement =
@@ -116,4 +118,40 @@ export interface BoardTimer {
   endsAt: number;
   durationMs: number;
   hideTexts: boolean;
+}
+
+/** Identità mostrata accanto a un commento o a una risposta. */
+export interface CommentAuthor {
+  /** `admin` oppure l'id opaco dell'ospite. */
+  id: string;
+  name: string;
+  /** Emoji scelta come avatar; stringa vuota = iniziali. */
+  avatar: string;
+  color: string;
+}
+
+export interface CommentReply {
+  id: string;
+  author: CommentAuthor;
+  text: string;
+  createdAt: number;
+}
+
+/**
+ * Thread di commento ancorato a un punto della board (coordinate mondo, come
+ * gli elementi). Le risposte sono annidate nel thread: ogni modifica viene
+ * sincronizzata come upsert dell'intero commento.
+ */
+export interface BoardComment {
+  id: string;
+  x: number;
+  y: number;
+  author: CommentAuthor;
+  text: string;
+  createdAt: number;
+  updatedAt?: number;
+  resolved: boolean;
+  resolvedAt?: number;
+  resolvedBy?: string;
+  replies: CommentReply[];
 }

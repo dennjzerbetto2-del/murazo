@@ -7,6 +7,7 @@ import Toolbar from "@/components/ui/Toolbar";
 import PropertiesPanel from "@/components/ui/PropertiesPanel";
 import BoardHeader from "@/components/ui/BoardHeader";
 import BoardTimer from "@/components/ui/BoardTimer";
+import CommentsLayer from "@/components/ui/CommentsLayer";
 import NamePrompt from "@/components/ui/NamePrompt";
 import { useBoardStore } from "@/store/useBoardStore";
 import {
@@ -152,6 +153,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
           viewport: readLocalViewport(boardId) ?? board.viewport,
           elements: board.elements,
           timer: board.timer,
+          comments: board.comments ?? [],
         });
         boardRevRef.current = board.rev;
         setLoadedBoardId(boardId);
@@ -312,6 +314,11 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
         getToken={() => boardTokenRef.current ?? ""}
       />
       <PropertiesPanel />
+      <CommentsLayer
+        profile={profile}
+        sessions={sessions}
+        currentSessionId={sessionId}
+      />
       {!hasName && <NamePrompt onSubmit={handleNameSubmit} />}
     </div>
   );

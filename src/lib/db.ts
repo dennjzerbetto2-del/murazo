@@ -2,11 +2,12 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import { nanoid } from "nanoid";
-import type { BoardTimer, CanvasElement } from "@/types";
+import type { BoardComment, BoardTimer, CanvasElement, CommentAuthor, CommentReply } from "@/types";
 import type { BoardDetail, BoardSummary, CreatedSession, SessionInfo, TemplateDetail, TemplateSummary } from "@/types/api";
 import type { BoardEvent, BoardOp } from "@/types/sync";
 import { instantiateTemplateAt } from "@/lib/template-elements";
 import { createSessionToken, hashSessionToken, sessionTokenMatches } from "@/lib/session-token";
+import { COMMENT_MAX_LENGTH, COMMENT_REPLY_MAX_LENGTH } from "@/lib/comments";
 import {
   ADMIN_OWNER_ID,
   canModifyElement,
@@ -75,6 +76,21 @@ function ensureSchema(db: DatabaseSync) {
       PRIMARY KEY (board_id, id)
     );
 
+    CREATE TABLE IF NOT EXISTS comments (
+      board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      id         TEXT NOT NULL,
+      data       TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (board_id, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS comment_tombstones (
+      board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      id         TEXT NOT NULL,
+      deleted_at INTEGER NOT NULL,
+      PRIMARY KEY (board_id, id)
+    );
+
     CREATE TABLE IF NOT EXISTS templates (
       id         TEXT PRIMARY KEY,
       title      TEXT NOT NULL,
@@ -86,6 +102,7 @@ function ensureSchema(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS idx_elements_board ON elements(board_id, z);
     CREATE INDEX IF NOT EXISTS idx_sessions_board ON sessions(board_id, last_seen_at);
     CREATE INDEX IF NOT EXISTS idx_board_ops_board ON board_ops(board_id, seq);
+    CREATE INDEX IF NOT EXISTS idx_comments_board ON comments(board_id, created_at);
   `);
 
   // migrazione per i database creati prima dell'introduzione del timer
@@ -190,6 +207,18 @@ export function getBoard(id: string): BoardDetail | null {
     .prepare("SELECT data FROM elements WHERE board_id = ? ORDER BY z ASC")
     .all(id) as Row[];
 
+  const commentRows = getDb()
+    .prepare("SELECT data FROM comments WHERE board_id = ? ORDER BY created_at ASC, id ASC")
+    .all(id) as Row[];
+  const comments: BoardComment[] = [];
+  for (const row of commentRows) {
+    try {
+      comments.push(JSON.parse(String(row.data)) as BoardComment);
+    } catch {
+      /* commento corrotto: si ignora */
+    }
+  }
+
   let viewport = { x: 0, y: 0, scale: 1 };
   try {
     viewport = JSON.parse(String(row.viewport));
@@ -203,6 +232,7 @@ export function getBoard(id: string): BoardDetail | null {
     viewport,
     elements: elementRows.map((r) => JSON.parse(String(r.data)) as CanvasElement),
     timer: parseTimer(row.timer),
+    comments,
     rev,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -229,6 +259,7 @@ export function createBoard(title = "Board senza titolo", id = nanoid()): BoardD
     viewport: { x: 0, y: 0, scale: 1 },
     elements: [],
     timer: null,
+    comments: [],
     rev: 0,
     createdAt: now,
     updatedAt: now,
@@ -437,6 +468,48 @@ function readElementRow(db: DatabaseSync, boardId: string, id: string): CanvasEl
   }
 }
 
+const MAX_COMMENT_AUTHOR_NAME = 60;
+const MAX_COMMENT_AVATAR = 32;
+
+/** Normalizza l'autore del commento: l'id è sempre quello del principal. */
+function sanitizeCommentAuthor(raw: unknown, principal: BoardPrincipal): CommentAuthor {
+  const author =
+    raw && typeof raw === "object" ? (raw as Partial<CommentAuthor>) : {};
+  const name =
+    typeof author.name === "string" && author.name.trim()
+      ? author.name.trim().slice(0, MAX_COMMENT_AUTHOR_NAME)
+      : principal.kind === "admin"
+        ? "Amministratore"
+        : "Ospite";
+  const avatar =
+    typeof author.avatar === "string"
+      ? author.avatar.trim().slice(0, MAX_COMMENT_AVATAR)
+      : "";
+  const color =
+    typeof author.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(author.color)
+      ? author.color
+      : principal.kind === "admin"
+        ? "#2563eb"
+        : "#64748b";
+  return { id: principal.ownerId, name, avatar, color };
+}
+
+function readCommentRow(db: DatabaseSync, boardId: string, id: string): BoardComment | null {
+  const row = db
+    .prepare("SELECT data FROM comments WHERE board_id = ? AND id = ?")
+    .get(boardId, id) as Row | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(String(row.data)) as BoardComment;
+  } catch {
+    return null;
+  }
+}
+
+function ownsComment(principal: BoardPrincipal, authorId: string): boolean {
+  return principal.kind === "admin" || authorId === principal.ownerId;
+}
+
 /**
  * Applica una singola operazione alla tabella `elements` (dentro una
  * transazione). Lancia `ForbiddenOpError` se il principal non può modificare
@@ -535,6 +608,111 @@ function applyOpToDb(
         boardId
       );
       return { op, ignored: false };
+    case "comment_upsert": {
+      const incoming = op.comment;
+      const tombstone = db
+        .prepare("SELECT 1 AS ok FROM comment_tombstones WHERE board_id = ? AND id = ?")
+        .get(boardId, incoming.id);
+      // un commento eliminato non può essere resuscitato da un upsert in ritardo
+      if (tombstone) return { op, ignored: true };
+
+      const existing = readCommentRow(db, boardId, incoming.id);
+      const now = Date.now();
+
+      if (existing) {
+        const canEditRoot = ownsComment(principal, existing.author.id);
+        const deletedReplyIds = new Set(
+          Array.isArray(op.deletedReplyIds) ? op.deletedReplyIds : []
+        );
+
+        const existingReplies = new Map(existing.replies.map((reply) => [reply.id, reply]));
+        const nextReplies: CommentReply[] = [];
+        for (const reply of Array.isArray(incoming.replies) ? incoming.replies : []) {
+          const old = existingReplies.get(reply.id);
+          if (!old) {
+            // nuova risposta: l'autore è chi la sta inviando
+            nextReplies.push({
+              id: reply.id,
+              author: sanitizeCommentAuthor(reply.author, principal),
+              text: reply.text.slice(0, COMMENT_REPLY_MAX_LENGTH),
+              createdAt: Number.isFinite(reply.createdAt) ? reply.createdAt : now,
+            });
+            continue;
+          }
+          existingReplies.delete(reply.id);
+          const canEditReply = ownsComment(principal, old.author.id);
+          nextReplies.push({
+            ...old,
+            // un client non aggiornato non può riscrivere le risposte altrui
+            text: canEditReply ? reply.text.slice(0, COMMENT_REPLY_MAX_LENGTH) : old.text,
+          });
+        }
+        // le risposte mancanti dal payload si rimuovono solo se indicate
+        // esplicitamente: un client rimasto indietro non le cancella per errore
+        for (const old of existingReplies.values()) {
+          if (!deletedReplyIds.has(old.id)) {
+            nextReplies.push(old);
+            continue;
+          }
+          if (!ownsComment(principal, old.author.id)) throw new ForbiddenOpError();
+        }
+
+        const resolved =
+          typeof incoming.resolved === "boolean" ? incoming.resolved : existing.resolved;
+        const comment: BoardComment = {
+          ...existing,
+          text: canEditRoot ? incoming.text.slice(0, COMMENT_MAX_LENGTH) : existing.text,
+          resolved,
+          resolvedAt: resolved ? existing.resolvedAt ?? now : undefined,
+          resolvedBy: resolved ? existing.resolvedBy ?? principal.ownerId : undefined,
+          replies: nextReplies,
+          updatedAt: now,
+        };
+        db.prepare("UPDATE comments SET data = ? WHERE board_id = ? AND id = ?").run(
+          JSON.stringify(comment),
+          boardId,
+          comment.id
+        );
+        return { op: { kind: "comment_upsert", comment }, ignored: false };
+      }
+
+      // nuovo thread: autore e risposte appartengono a chi scrive
+      const comments = Array.isArray(incoming.replies) ? incoming.replies : [];
+      const replies: CommentReply[] = comments.map((reply) => ({
+        id: reply.id,
+        author: sanitizeCommentAuthor(reply.author, principal),
+        text: reply.text.slice(0, COMMENT_REPLY_MAX_LENGTH),
+        createdAt: Number.isFinite(reply.createdAt) ? reply.createdAt : now,
+      }));
+      const createdAt = Number.isFinite(incoming.createdAt) ? incoming.createdAt : now;
+      const comment: BoardComment = {
+        id: incoming.id,
+        x: incoming.x,
+        y: incoming.y,
+        author: sanitizeCommentAuthor(incoming.author, principal),
+        text: incoming.text.slice(0, COMMENT_MAX_LENGTH),
+        createdAt,
+        resolved: incoming.resolved === true,
+        replies,
+      };
+      if (comment.resolved) {
+        comment.resolvedAt = now;
+        comment.resolvedBy = principal.ownerId;
+      }
+      db.prepare(
+        "INSERT INTO comments (board_id, id, data, created_at) VALUES (?, ?, ?, ?)"
+      ).run(boardId, comment.id, JSON.stringify(comment), createdAt);
+      return { op: { kind: "comment_upsert", comment }, ignored: false };
+    }
+    case "comment_delete": {
+      const existing = readCommentRow(db, boardId, op.id);
+      if (existing && !ownsComment(principal, existing.author.id)) throw new ForbiddenOpError();
+      db.prepare("DELETE FROM comments WHERE board_id = ? AND id = ?").run(boardId, op.id);
+      db.prepare(
+        "INSERT OR REPLACE INTO comment_tombstones (board_id, id, deleted_at) VALUES (?, ?, ?)"
+      ).run(boardId, op.id, Date.now());
+      return { op, ignored: false };
+    }
     case "title":
       // solo l'amministratore può rinominare la board
       if (principal.kind !== "admin") throw new ForbiddenOpError();
@@ -576,7 +754,11 @@ export function applyBoardOps(
       // se l'upsert riguarda un id cancellato, il server lo rispedisce come
       // delete: anche il client che l'ha inviato deve rimuoverlo dallo stato
       const effectiveOp: BoardOp =
-        applied.ignored && op.kind === "upsert" ? { kind: "delete", id: op.element.id } : applied.op;
+        applied.ignored && op.kind === "upsert"
+          ? { kind: "delete", id: op.element.id }
+          : applied.ignored && op.kind === "comment_upsert"
+            ? { kind: "comment_delete", id: op.comment.id }
+            : applied.op;
       const effectiveClientId = applied.ignored ? "__server__" : clientId;
       const result = insert.run(boardId, effectiveClientId, JSON.stringify(effectiveOp), now);
       events.push({

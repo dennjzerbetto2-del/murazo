@@ -27,6 +27,10 @@ function keyOf(op: BoardOp): string {
       return `el:${op.element.id}`;
     case "delete":
       return `el:${op.id}`;
+    case "comment_upsert":
+      return `cm:${op.comment.id}`;
+    case "comment_delete":
+      return `cm:${op.id}`;
     default:
       return op.kind;
   }
@@ -50,12 +54,19 @@ function applyOp(op: BoardEventOp): void {
     case "timer":
       state.applyRemoteTimer(op.timer);
       break;
+    case "comment_upsert":
+      state.applyRemoteComment(op.comment);
+      break;
+    case "comment_delete":
+      state.applyRemoteCommentDelete(op.id);
+      break;
     case "reset":
       state.applyRemoteReset({
         elements: op.elements,
         order: op.order,
         title: op.title,
         timer: op.timer,
+        comments: op.comments,
       });
       break;
   }
@@ -197,6 +208,24 @@ export function startBoardSync(boardId: string, since: number, token: string): (
     if (state.order !== prev.order) ops.push({ kind: "order", order: state.order });
     if (state.boardTitle !== prev.boardTitle && state.role === "admin") {
       ops.push({ kind: "title", title: state.boardTitle });
+    }
+    for (const id of Object.keys(prev.comments)) {
+      if (!state.comments[id]) ops.push({ kind: "comment_delete", id });
+    }
+    for (const id of Object.keys(state.comments)) {
+      const comment = state.comments[id];
+      const previous = prev.comments[id];
+      if (comment === previous) continue;
+      const deletedReplyIds = previous
+        ? previous.replies
+            .filter((reply) => !comment.replies.some((next) => next.id === reply.id))
+            .map((reply) => reply.id)
+        : [];
+      ops.push(
+        deletedReplyIds.length > 0
+          ? { kind: "comment_upsert", comment, deletedReplyIds }
+          : { kind: "comment_upsert", comment }
+      );
     }
 
     if (ops.length === 0) return;
