@@ -1,4 +1,4 @@
-import type { BoardTimer, CanvasElement } from "@/types";
+import type { BoardComment, BoardTimer, CanvasElement } from "@/types";
 
 export interface BoardSummary {
   id: string;
@@ -15,6 +15,8 @@ export interface BoardDetail {
   elements: CanvasElement[];
   /** Timer condiviso attivo (o scaduto) sulla board. */
   timer: BoardTimer | null;
+  /** Thread di commento della board, in ordine di creazione. */
+  comments: BoardComment[];
   /** Ultimo `seq` dell'op log al momento della lettura. */
   rev: number;
   createdAt: number;

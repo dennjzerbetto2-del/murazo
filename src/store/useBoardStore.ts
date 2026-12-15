@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import { BLOCKED_IMAGE_SRC, isSafeImageSource, withSafeImageSource } from "@/lib/image-source";
 import { ADMIN_OWNER_ID, isOwnedByViewer } from "@/lib/ownership";
 import type {
+  BoardComment,
   BoardTimer,
   CanvasElement,
   StickyElement,
@@ -24,7 +25,7 @@ interface BoardStore {
   order: string[];
   selectedIds: string[];
   viewport: { x: number; y: number; scale: number };
-  tool: "select" | "sticky" | "text" | "rect" | "ellipse" | "circle" | "line" | "frame";
+  tool: "select" | "sticky" | "text" | "rect" | "ellipse" | "circle" | "line" | "frame" | "comment";
   /** Colore scelto per la prossima nota adesiva (mostrato nell'anteprima). */
   pendingStickyColor: string;
 
@@ -37,6 +38,10 @@ interface BoardStore {
   guestId: string | null;
   /** Timer condiviso impostato dall'amministratore. */
   timer: BoardTimer | null;
+  /** Thread di commento sincronizzati con la board. */
+  comments: Record<string, BoardComment>;
+  /** Posizione (coordinate mondo) del nuovo commento in composizione. */
+  commentDraft: Point | null;
 
   setIdentity: (role: BoardRole, guestId: string | null) => void;
   hydrateBoard: (data: {
@@ -45,6 +50,7 @@ interface BoardStore {
     viewport?: { x: number; y: number; scale: number };
     elements: CanvasElement[];
     timer?: BoardTimer | null;
+    comments?: BoardComment[];
   }) => void;
   setBoardTitle: (title: string) => void;
   setSaveStatus: (status: SaveStatus) => void;
@@ -63,13 +69,20 @@ interface BoardStore {
   applyRemoteOrder: (order: string[]) => void;
   applyRemoteTitle: (title: string) => void;
   applyRemoteTimer: (timer: BoardTimer | null) => void;
+  applyRemoteComment: (comment: BoardComment) => void;
+  applyRemoteCommentDelete: (id: string) => void;
   /** Sostituisce lo stato con uno snapshot completo inviato dal server. */
   applyRemoteReset: (snapshot: {
     elements: CanvasElement[];
     order: string[];
     title: string;
     timer: BoardTimer | null;
+    comments: BoardComment[];
   }) => void;
+  setCommentDraft: (draft: Point | null) => void;
+  addComment: (comment: BoardComment) => void;
+  updateComment: (id: string, updater: (comment: BoardComment) => BoardComment) => void;
+  removeComment: (id: string) => void;
   select: (ids: string[], add?: boolean) => void;
   clearSelection: () => void;
   setViewport: (v: Partial<BoardStore["viewport"]>) => void;
@@ -81,6 +94,8 @@ interface BoardStore {
   addFrame: (pos: Point) => string;
   addLine: (start: Point, end: Point) => string;
   addImage: (pos: Point, src: string, size: { width: number; height: number }, alt?: string) => string;
+  /** Aggiunge un'emoticon come testo centrato alla posizione indicata. */
+  addEmoji: (pos: Point, emoji: string) => string;
 
   bringToFront: (id: string) => void;
   sendToBack: (id: string) => void;
@@ -181,10 +196,12 @@ export const useBoardStore = create<BoardStore>((set) => ({
   role: "guest",
   guestId: null,
   timer: null,
+  comments: {},
+  commentDraft: null,
 
   setIdentity: (role, guestId) => set({ role, guestId }),
 
-  hydrateBoard: ({ id, title, viewport, elements, timer }) =>
+  hydrateBoard: ({ id, title, viewport, elements, timer, comments = [] }) =>
     set(() => {
       const map: Record<string, CanvasElement> = {};
       const order: string[] = [];
@@ -192,6 +209,8 @@ export const useBoardStore = create<BoardStore>((set) => ({
         map[el.id] = withSafeImageSource(el);
         order.push(el.id);
       }
+      const commentMap: Record<string, BoardComment> = {};
+      for (const comment of comments) commentMap[comment.id] = comment;
       return {
         boardId: id,
         boardTitle: title,
@@ -200,6 +219,8 @@ export const useBoardStore = create<BoardStore>((set) => ({
         selectedIds: [],
         viewport: viewport ?? { x: 0, y: 0, scale: 1 },
         timer: timer ?? null,
+        comments: commentMap,
+        commentDraft: null,
         saveStatus: "saved",
         lastSavedAt: Date.now(),
       };
@@ -284,10 +305,24 @@ export const useBoardStore = create<BoardStore>((set) => ({
 
   applyRemoteTimer: (timer) => set({ timer }),
 
-  applyRemoteReset: ({ elements, order, title, timer }) =>
+  applyRemoteComment: (comment) =>
+    set((state) => ({ comments: { ...state.comments, [comment.id]: comment } })),
+
+  applyRemoteCommentDelete: (id) =>
+    set((state) => {
+      if (!state.comments[id]) return state;
+      const comments = { ...state.comments };
+      delete comments[id];
+      return { comments };
+    }),
+
+  applyRemoteReset: ({ elements, order, title, timer, comments }) =>
     set((state) => {
       const map: Record<string, CanvasElement> = {};
       for (const el of elements) map[el.id] = withSafeImageSource(el);
+
+      const commentMap: Record<string, BoardComment> = {};
+      for (const comment of comments) commentMap[comment.id] = comment;
 
       const seen = new Set<string>();
       const nextOrder: string[] = [];
@@ -309,8 +344,47 @@ export const useBoardStore = create<BoardStore>((set) => ({
         order: nextOrder,
         boardTitle: title,
         timer,
+        comments: commentMap,
         selectedIds: state.selectedIds.filter((id) => Boolean(map[id])),
       };
+    }),
+
+  setCommentDraft: (commentDraft) => set({ commentDraft }),
+
+  addComment: (comment) =>
+    set((state) => {
+      const authorId = state.role === "admin" ? ADMIN_OWNER_ID : state.guestId ?? comment.author.id;
+      return {
+        comments: {
+          ...state.comments,
+          [comment.id]: { ...comment, author: { ...comment.author, id: authorId } },
+        },
+      };
+    }),
+
+  updateComment: (id, updater) =>
+    set((state) => {
+      const existing = state.comments[id];
+      if (!existing) return state;
+      const next = updater(existing);
+      if (next === existing) return state;
+      return { comments: { ...state.comments, [id]: next } };
+    }),
+
+  removeComment: (id) =>
+    set((state) => {
+      const existing = state.comments[id];
+      if (!existing) return state;
+      // difesa in profondità: il server rifiuta comunque le cancellazioni altrui
+      if (
+        state.role !== "admin" &&
+        !(state.guestId !== null && existing.author.id === state.guestId)
+      ) {
+        return state;
+      }
+      const comments = { ...state.comments };
+      delete comments[id];
+      return { comments };
     }),
 
   select: (ids, add = false) =>
@@ -443,6 +517,32 @@ export const useBoardStore = create<BoardStore>((set) => ({
       alt,
     };
     set((state) => ({ elements: { ...state.elements, [id]: withOwner(el, state) }, order: [...state.order, id], tool: "select", selectedIds: [id] }));
+    return id;
+  },
+
+  addEmoji: (pos, emoji) => {
+    const id = nanoid();
+    const size = 96;
+    const el: TextElement = {
+      id,
+      type: "text",
+      x: pos.x - size / 2,
+      y: pos.y - size / 2,
+      width: size,
+      height: size,
+      text: emoji,
+      fontSize: 64,
+      fill: "#1e293b",
+      align: "center",
+      lineHeight: 1,
+      isEmoji: true,
+    };
+    set((state) => ({
+      elements: { ...state.elements, [id]: withOwner(el, state) },
+      order: [...state.order, id],
+      tool: "select",
+      selectedIds: [id],
+    }));
     return id;
   },
 

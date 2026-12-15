@@ -1,4 +1,4 @@
-import type { BoardTimer, CanvasElement } from "@/types";
+import type { BoardComment, BoardTimer, CanvasElement } from "@/types";
 
 /** Operazione incrementale applicata a una board. */
 export type BoardOp =
@@ -6,7 +6,9 @@ export type BoardOp =
   | { kind: "delete"; id: string }
   | { kind: "order"; order: string[] }
   | { kind: "title"; title: string }
-  | { kind: "timer"; timer: BoardTimer | null };
+  | { kind: "timer"; timer: BoardTimer | null }
+  | { kind: "comment_upsert"; comment: BoardComment; deletedReplyIds?: string[] }
+  | { kind: "comment_delete"; id: string };
 
 /**
  * Snapshot completo inviato dal server quando il client è troppo indietro
@@ -19,6 +21,7 @@ export interface BoardResetOp {
   order: string[];
   title: string;
   timer: BoardTimer | null;
+  comments: BoardComment[];
 }
 
 /** Operazione presente nel flusso SSE: le operazioni dei client più il reset. */

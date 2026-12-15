@@ -38,6 +38,7 @@ function formatEvent(event: BoardEvent): Uint8Array {
  */
 function compactReplay(events: BoardEvent[]): BoardEvent[] {
   const latestElement = new Map<string, BoardEvent>();
+  const latestComment = new Map<string, BoardEvent>();
   let latestTitle: BoardEvent | null = null;
   let latestOrder: BoardEvent | null = null;
   let latestTimer: BoardEvent | null = null;
@@ -49,10 +50,13 @@ function compactReplay(events: BoardEvent[]): BoardEvent[] {
     else if (op.kind === "title") latestTitle = event;
     else if (op.kind === "order") latestOrder = event;
     else if (op.kind === "timer") latestTimer = event;
+    else if (op.kind === "comment_upsert") latestComment.set(op.comment.id, event);
+    else if (op.kind === "comment_delete") latestComment.set(op.id, event);
   }
 
   const keep = new Set<number>();
   for (const event of latestElement.values()) keep.add(event.seq);
+  for (const event of latestComment.values()) keep.add(event.seq);
   if (latestTitle) keep.add(latestTitle.seq);
   if (latestOrder) keep.add(latestOrder.seq);
   if (latestTimer) keep.add(latestTimer.seq);
@@ -134,6 +138,7 @@ export async function GET(request: Request, { params }: Ctx) {
               order: board.elements.map((el) => el.id),
               title: board.title,
               timer: board.timer,
+              comments: board.comments,
             },
           };
           lastSent = Math.max(lastSent, board.rev);

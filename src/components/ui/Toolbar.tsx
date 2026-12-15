@@ -1,7 +1,18 @@
 "use client";
 
 import { useBoardStore } from "@/store/useBoardStore";
-import { MousePointer2, Type, StickyNote, Square, Circle, Ellipse, Frame, Minus } from "lucide-react";
+import {
+  MousePointer2,
+  Type,
+  StickyNote,
+  Square,
+  Circle,
+  Ellipse,
+  Frame,
+  Minus,
+  MessageSquarePlus,
+} from "lucide-react";
+import EmojiPicker from "@/components/ui/EmojiPicker";
 
 export default function Toolbar() {
   const { tool, setTool } = useBoardStore();
@@ -15,7 +26,18 @@ export default function Toolbar() {
     { id: "circle" as const, icon: Circle, label: "Cerchio" },
     { id: "frame" as const, icon: Frame, label: "Frame" },
     { id: "line" as const, icon: Minus, label: "Linea" },
+    { id: "comment" as const, icon: MessageSquarePlus, label: "Commento" },
   ];
+
+  const addEmoji = (emoji: string) => {
+    const state = useBoardStore.getState();
+    const { viewport } = state;
+    const center = {
+      x: (window.innerWidth / 2 - viewport.x) / viewport.scale,
+      y: (window.innerHeight / 2 - viewport.y) / viewport.scale,
+    };
+    state.addEmoji(center, emoji);
+  };
 
   return (
     <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 bg-white rounded-xl shadow-lg border border-neutral-200 px-1.5 py-1 flex gap-0.5 pointer-events-auto">
@@ -39,6 +61,14 @@ export default function Toolbar() {
           </button>
         );
       })}
+      <span className="mx-1 my-1 w-px bg-neutral-200" />
+      <EmojiPicker
+        onSelect={addEmoji}
+        title="Aggiungi emoji alla board"
+        placement="bottom-left"
+        iconSize={18}
+        triggerClassName="flex items-center justify-center p-2 rounded-lg cursor-pointer transition-colors text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900"
+      />
     </div>
   );
 }
