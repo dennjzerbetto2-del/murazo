@@ -100,6 +100,39 @@ function imageFilesFromClipboard(data: DataTransfer | null): File[] {
   return files;
 }
 
+/** Estrae un data URL immagine dagli appunti (es. HTML con <img src="data:...">). */
+function imageDataUrlFromClipboard(data: DataTransfer | null): string | null {
+  if (!data) return null;
+
+  const html = data.getData("text/html");
+  if (html) {
+    const match = html.match(/<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    const src = (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
+    if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) return src;
+  }
+
+  const text = data.getData("text/plain")?.trim() ?? "";
+  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(text)) return text;
+
+  return null;
+}
+
+function dataUrlToFile(url: string): File | null {
+  const match = url.match(/^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+
+  const type = match[1].toLowerCase();
+  try {
+    const binary = atob(match[2].replace(/\s/g, ""));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const ext = type.split("/")[1]?.split("+")[0] || "png";
+    return new File([bytes], `pasted-image.${ext}`, { type });
+  } catch {
+    return null;
+  }
+}
+
 function useLoadedImage(src: string): HTMLImageElement | null {
   const [loaded, setLoaded] = useState<{ src: string; image: HTMLImageElement } | null>(null);
 
@@ -564,6 +597,23 @@ export default function CanvasBoard() {
     const handlePaste = (e: ClipboardEvent) => {
       if (editingIdRef.current || isEditableTarget(e.target)) return;
 
+      const pasteInternalElements = () => {
+        const copied = readElementClipboard();
+        if (copied.length === 0) return false;
+        const stage = stageRef.current;
+        const { viewport: vp } = useBoardStore.getState();
+        const pointer = stage?.getPointerPosition?.();
+        const stageWidth = stage?.width?.() ?? window.innerWidth;
+        const stageHeight = stage?.height?.() ?? window.innerHeight;
+        const screen = pointer ?? { x: stageWidth / 2, y: stageHeight / 2 };
+        const center = {
+          x: (screen.x - vp.x) / vp.scale,
+          y: (screen.y - vp.y) / vp.scale,
+        };
+        useBoardStore.getState().addElements(instantiateTemplate(copied, center));
+        return true;
+      };
+
       // prima le immagini vere (screenshot, file copiati dal sistema), a meno
       // che la copia non sia stata fatta poco fa dentro Murazo
       const files = imageFilesFromClipboard(e.clipboardData);
@@ -575,23 +625,24 @@ export default function CanvasBoard() {
         return;
       }
 
+      // immagini copiate come data URL nell'HTML/nel testo (nessun file nel clipboard)
+      if (!copiedHere) {
+        const imageDataUrl = imageDataUrlFromClipboard(e.clipboardData);
+        if (imageDataUrl) {
+          e.preventDefault();
+          const file = dataUrlToFile(imageDataUrl);
+          if (file) {
+            void pasteImages([file]);
+          } else {
+            pasteInternalElements();
+          }
+          return;
+        }
+      }
+
       // poi gli elementi copiati dalla board: chiunque può incollarne una
       // copia, che il server assegna al nuovo proprietario
-      const copied = readElementClipboard();
-      if (copied.length === 0) return;
-
-      e.preventDefault();
-      const stage = stageRef.current;
-      const { viewport: vp } = useBoardStore.getState();
-      const pointer = stage?.getPointerPosition?.();
-      const stageWidth = stage?.width?.() ?? window.innerWidth;
-      const stageHeight = stage?.height?.() ?? window.innerHeight;
-      const screen = pointer ?? { x: stageWidth / 2, y: stageHeight / 2 };
-      const center = {
-        x: (screen.x - vp.x) / vp.scale,
-        y: (screen.y - vp.y) / vp.scale,
-      };
-      useBoardStore.getState().addElements(instantiateTemplate(copied, center));
+      if (pasteInternalElements()) e.preventDefault();
     };
 
     window.addEventListener("paste", handlePaste);

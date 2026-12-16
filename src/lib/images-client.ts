@@ -30,7 +30,12 @@ export function fileToDataUrl(file: Blob): Promise<string> {
 export async function readImageDimensions(file: Blob): Promise<{ width: number; height: number }> {
   const url = URL.createObjectURL(file);
   try {
-    const img = await loadHtmlImage(url);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new window.Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Impossibile leggere l'immagine"));
+      image.src = url;
+    });
     return {
       width: img.naturalWidth || img.width || 1,
       height: img.naturalHeight || img.height || 1,
