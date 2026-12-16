@@ -1204,7 +1204,7 @@ export async function callTool(
   } catch (error) {
     if (error instanceof ToolError) return fail(error.message);
     if (error instanceof JsonRpcError) throw error;
-    console.error(`[mcp] errore nello strumento ${name}`, error);
+    console.error("[mcp] errore nello strumento", name, error);
     return fail("Errore interno durante l'esecuzione dello strumento");
   }
 }

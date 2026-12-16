@@ -77,7 +77,7 @@ async function processMessage(
         ...(error.data !== undefined ? { data: error.data } : {}),
       });
     }
-    console.error(`[mcp] errore nel metodo ${method}`, error);
+    console.error("[mcp] errore nel metodo", method, error);
     return jsonRpcFailure(id, {
       code: JsonRpcErrorCode.InternalError,
       message: "Errore interno del server",
