@@ -8,7 +8,7 @@ type Ctx = { params: Promise<{ id: string }> };
 
 export async function GET(_request: Request, { params }: Ctx) {
   const { id } = await params;
-  const board = getBoard(id);
+  const board = await getBoard(id);
   if (!board) return Response.json({ error: "Board non trovata" }, { status: 404 });
   return Response.json(board);
 }
@@ -19,7 +19,7 @@ export async function PUT(request: Request, { params }: Ctx) {
   const invalidType = jsonContentTypeRejection(request);
   if (invalidType) return invalidType;
 
-  const forbidden = adminOnlyRejection(request);
+  const forbidden = await adminOnlyRejection(request);
   if (forbidden) return forbidden;
 
   const { id } = await params;
@@ -42,7 +42,7 @@ export async function PUT(request: Request, { params }: Ctx) {
         }
       : undefined;
 
-  const saved = saveBoard(id, {
+  const saved = await saveBoard(id, {
     title: typeof body.title === "string" ? body.title : undefined,
     viewport,
     elements,
@@ -56,11 +56,11 @@ export async function DELETE(request: Request, { params }: Ctx) {
   const csrf = crossOriginRejection(request);
   if (csrf) return csrf;
 
-  const forbidden = adminOnlyRejection(request);
+  const forbidden = await adminOnlyRejection(request);
   if (forbidden) return forbidden;
 
   const { id } = await params;
-  const removed = deleteBoard(id);
+  const removed = await deleteBoard(id);
   if (!removed) return Response.json({ error: "Board non trovata" }, { status: 404 });
   return Response.json({ ok: true });
 }

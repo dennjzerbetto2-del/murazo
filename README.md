@@ -1,6 +1,6 @@
 # Murazo
 
-Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, React, Konva e Zustand. Permette di creare board illimitate, disegnare forme, scrivere testo formattato, incollare immagini e organizzare il tutto in frame, con salvataggio automatico su un database SQLite locale e sincronizzazione in tempo reale tra utenti.
+Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, React, Konva e Zustand. Permette di creare board illimitate, disegnare forme, scrivere testo formattato, incollare immagini e organizzare il tutto in frame, con salvataggio automatico su SQLite o PostgreSQL e sincronizzazione in tempo reale tra utenti.
 
 ## Funzionalità
 
@@ -9,10 +9,12 @@ Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, R
 - **Pan e zoom** della tela con rotella del mouse, indipendenti per ogni utente.
 - **Post-it** colorati con testo modificabile.
 - **Forme**: rettangoli, ellissi e cerchi, con colore di riempimento/bordo, emoticon centrale e testo a lato.
+- **Emoji**: selettore con categorie nella toolbar, nelle proprietà di forme/testo/post-it e nei commenti; le emoticon inserite sulla board si ridimensionano insieme al riquadro.
+- **Commenti**: thread ancorati alla board con risposte, menzioni `@`, risoluzione, eliminazione da parte dell'autore o dell'admin e sincronizzazione in tempo reale.
 - **Testo formattato**: dimensione, grassetto, corsivo, sottolineato, colore e allineamento.
 - **Linee e connettori** con stile pieno/tratteggiato/punteggiato, frecce e aggancio alle forme.
 - **Frame** per raggruppare visivamente aree della board.
-- **Immagini**: upload, incolla dagli appunti (`Ctrl/Cmd + V`), copia negli appunti (`Ctrl/Cmd + C`), ridimensionamento e spostamento.
+- **Immagini**: upload, incolla dagli appunti (`Ctrl/Cmd + V`), copia negli appunti (`Ctrl/Cmd + C`), ridimensionamento e spostamento; i file sono salvati nel database.
 - **Presenza**: elenco delle sessioni attive sulla board con avatar e heartbeat.
 - **Permessi**: l'amministratore crea le board e può modificare qualsiasi elemento; gli ospiti entrano dal link senza autenticazione e possono creare, modificare ed eliminare solo i propri elementi.
 - **Copia e incolla di elementi**: chiunque può copiare un elemento presente sulla board (anche di un altro ospite) e incollarlo come nuova copia di cui diventa proprietario.
@@ -29,14 +31,14 @@ Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, R
 | UI | React 19, Tailwind CSS 4 |
 | Canvas | Konva 10 + react-konva 19 |
 | Stato | Zustand 5 |
-| Persistenza | SQLite tramite `node:sqlite` (`DatabaseSync`) |
+| Persistenza | SQLite (`node:sqlite`) o PostgreSQL (`pg`) |
 | Sincronizzazione | Op log incrementale + SSE (`EventSource`) |
 | Icone | lucide-react |
 | ID | nanoid |
 
 ## Requisiti
 
-- **Node.js 24+** (consigliato). Il minimo è Node.js 22.5, necessario per `node:sqlite`.
+- **Node.js 24+** (consigliato). Il minimo è Node.js 22.5, necessario per `node:sqlite` quando si usa il driver SQLite predefinito.
 - **Yarn 1.22** tramite Corepack (`packageManager` è dichiarato in `package.json`).
 
 ## Avvio in locale
@@ -65,9 +67,19 @@ Variabili d'ambiente opzionali:
 
 | Variabile | Default | Descrizione |
 | --- | --- | --- |
-| `MURAZO_DB` | `data/murazo.db` | Percorso del database SQLite |
-| `MURAZO_UPLOADS_DIR` | `data/uploads` | Cartella in cui vengono salvate le immagini caricate |
+| `MURAZO_DB` | `data/murazo.db` | Percorso del database SQLite; accetta anche un URL `postgres://` |
+| `MURAZO_DATABASE_URL` | — | URL PostgreSQL (`postgres://...`); se presente ha la precedenza |
+| `MURAZO_PG_POOL_MAX` | `10` | Numero massimo di connessioni del pool PostgreSQL |
+| `MURAZO_UPLOADS_DIR` | `data/uploads` | Cartella legacy delle immagini già su disco (migrate nel database alla prima lettura) |
 | `MURAZO_ADMIN_PASSWORD` | `admin` | Password dell'amministratore (cambiala in produzione) |
+
+Per usare PostgreSQL basta impostare, ad esempio:
+
+```bash
+MURAZO_DATABASE_URL=postgres://utente:password@localhost:5432/murazo corepack yarn dev
+```
+
+Lo schema viene creato automaticamente al primo avvio. Sia su SQLite sia su PostgreSQL le immagini caricate vengono salvate nel database; gli eventuali file presenti nella vecchia cartella `MURAZO_UPLOADS_DIR` restano leggibili e vengono migrati nel database alla prima richiesta.
 
 I file `.env*` sono ignorati da Git.
 
@@ -82,12 +94,14 @@ I file `.env*` sono ignorati da Git.
 
 ## Persistenza
 
-- Il database SQLite usa la modalità WAL e contiene le tabelle `boards`, `elements`, `sessions`, `guests`, `board_ops` e `element_tombstones`.
-- Gli elementi della board vengono salvati come JSON con un indice di profondità (`z`).
-- Le modifiche passano da un op log incrementale (`board_ops`): ogni operazione riceve un `seq` monotono, viene applicata a `elements` in transazione e diffusa agli altri client via SSE.
-- Le cancellazioni vengono registrate in `element_tombstones`, così un upsert arrivato in ritardo non può far ricomparire un elemento eliminato.
-- Le immagini vengono salvate su disco (max 20 MB) e servite da `/api/uploads/[id]`; nella board viene memorizzato solo l'URL.
-- La cartella `data/` (database e upload) è esclusa dal repository.
+- Il driver predefinito è SQLite (`node:sqlite`, modalità WAL); impostando `MURAZO_DATABASE_URL` si passa a PostgreSQL tramite `pg`.
+- Entrambi i database contengono le tabelle `boards`, `elements`, `sessions`, `guests`, `board_ops`, `element_tombstones`, `comments`, `comment_tombstones`, `templates` e `uploads`.
+- Gli elementi e i thread di commento vengono salvati come JSON; gli elementi hanno anche un indice di profondità (`z`).
+- Le modifiche passano da un op log incrementale (`board_ops`): ogni operazione riceve un `seq` monotono, viene applicata in transazione e diffusa agli altri client via SSE.
+- Su PostgreSQL le scritture della stessa board sono serializzate con un advisory lock transazionale, equivalente al writer unico di SQLite.
+- Le cancellazioni vengono registrate in `element_tombstones` e `comment_tombstones`, così un upsert arrivato in ritardo non può far ricomparire contenuti eliminati.
+- Le immagini vengono salvate nel database (`uploads`, colonna binaria `BLOB`/`BYTEA`, max 20 MB) e servite da `/api/uploads/[id]`; nella board viene memorizzato solo l'URL. I file legacy nella vecchia cartella `MURAZO_UPLOADS_DIR` vengono letti come fallback e migrati nel database alla prima richiesta.
+- La cartella `data/` (database SQLite ed eventuali upload legacy) è esclusa dal repository.
 
 ## Sincronizzazione
 
@@ -107,7 +121,7 @@ I file `.env*` sono ignorati da Git.
 | `POST` | `/api/guests` | Crea o riconferma l'identità anonima di un ospite |
 | `GET` | `/api/boards` | Elenco delle board (solo admin) |
 | `POST` | `/api/boards` | Crea una board (solo admin) |
-| `GET` | `/api/boards/[id]` | Dettaglio board con elementi, viewport e `rev` |
+| `GET` | `/api/boards/[id]` | Dettaglio board con elementi, commenti, viewport, timer e `rev` |
 | `PUT` | `/api/boards/[id]` | Salvataggio legacy dell'intera board (solo admin) |
 | `DELETE` | `/api/boards/[id]` | Elimina una board (solo admin) |
 | `POST` | `/api/boards/[id]/ops` | Invia un batch di operazioni incrementali (richiede token admin o ospite) |
@@ -116,8 +130,8 @@ I file `.env*` sono ignorati da Git.
 | `POST` | `/api/boards/[id]/sessions` | Crea una sessione |
 | `PATCH` | `/api/sessions/[id]` | Heartbeat della sessione |
 | `DELETE` | `/api/sessions/[id]` | Chiude la sessione |
-| `POST` | `/api/uploads` | Carica un'immagine |
-| `GET` | `/api/uploads/[id]` | Serve un'immagine caricata |
+| `POST` | `/api/uploads` | Carica un'immagine e la salva nel database |
+| `GET` | `/api/uploads/[id]` | Serve un'immagine caricata dal database |
 
 ## Struttura del progetto
 
@@ -134,8 +148,13 @@ src/
     ui/Toolbar.tsx           # Selezione strumenti
     ui/PropertiesPanel.tsx   # Proprietà dell'elemento selezionato
     ui/BoardHeader.tsx       # Titolo, stato salvataggio, sessioni
+    ui/CommentsLayer.tsx     # Pin e popover dei commenti
+    ui/EmojiPicker.tsx       # Selettore emoji condiviso
   lib/
-    db.ts                    # SQLite, board, elementi, sessioni, ospiti e op log
+    db.ts                    # Data layer async: board, elementi, commenti, sessioni, ospiti e op log
+    db-driver.ts             # Interfaccia comune dei driver database
+    db-sqlite.ts             # Driver SQLite (node:sqlite)
+    db-postgres.ts           # Driver PostgreSQL (pg)
     board-sync.ts            # Diff dello store, coda op, SSE client
     board-events.ts          # Fan-out SSE in memoria
     board-auth.ts            # Risoluzione del principal admin/ospite
@@ -144,12 +163,12 @@ src/
     ownership.ts             # Proprietà degli elementi e permessi
     element-clipboard.ts     # Appunti interni per copiare/incollare elementi
     line-geometry.ts         # Geometria condivisa di forme e linee
-    uploads.ts               # Storage delle immagini
+    uploads.ts               # Upload immagini su database (con fallback legacy su disco)
     boards-client.ts         # Client API delle board
     images-client.ts         # Appunti e upload immagini
   store/useBoardStore.ts     # Stato Zustand della board
   types/                     # Tipi degli elementi, delle API e della sync
-data/                        # SQLite e upload (ignorata da Git)
+data/                        # SQLite e upload legacy (ignorata da Git)
 logo/logo.jpg                # Logo sorgente
 public/logo.png              # Logo usato dall'app
 ```

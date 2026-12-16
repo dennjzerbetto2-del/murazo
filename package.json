@@ -13,6 +13,7 @@
     "lucide-react": "^1.88.0",
     "nanoid": "^6.0.2",
     "next": "16.5.0",
+    "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-konva": "^19.3.2",
@@ -24,6 +25,7 @@
   "devDependencies": {
     "@tailwindcss/turbopack": "^4",
     "@types/node": "26",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/uuid": "^11.0.0",

@@ -7,10 +7,10 @@ type Ctx = { params: Promise<{ id: string }> };
 export async function GET(request: Request, { params }: Ctx) {
   void new URL(request.url);
   const { id } = await params;
-  if (!boardExists(id)) {
+  if (!(await boardExists(id))) {
     return Response.json({ error: "Board non trovata" }, { status: 404 });
   }
-  return Response.json({ sessions: listActiveSessions(id) });
+  return Response.json({ sessions: await listActiveSessions(id) });
 }
 
 export async function POST(request: Request, { params }: Ctx) {
@@ -20,7 +20,7 @@ export async function POST(request: Request, { params }: Ctx) {
   if (invalidType) return invalidType;
 
   const { id } = await params;
-  if (!boardExists(id)) {
+  if (!(await boardExists(id))) {
     return Response.json({ error: "Board non trovata" }, { status: 404 });
   }
 
@@ -30,5 +30,5 @@ export async function POST(request: Request, { params }: Ctx) {
     return Response.json({ error: "Inserisci un nome per entrare" }, { status: 400 });
   }
   const avatar = normalizeAvatar(typeof body?.avatar === "string" ? body.avatar : "");
-  return Response.json(createSession(id, name, avatar), { status: 201 });
+  return Response.json(await createSession(id, name, avatar), { status: 201 });
 }

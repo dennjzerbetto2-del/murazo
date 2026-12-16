@@ -66,7 +66,7 @@ function compactReplay(events: BoardEvent[]): BoardEvent[] {
 
 export async function GET(request: Request, { params }: Ctx) {
   const { id } = await params;
-  if (!boardExists(id)) {
+  if (!(await boardExists(id))) {
     return Response.json({ error: "Board non trovata" }, { status: 404 });
   }
 
@@ -153,32 +153,44 @@ export async function GET(request: Request, { params }: Ctx) {
           else buffered.push(event);
         });
 
-        // Si leggono al massimo MAX_REPLAY_EVENTS + 1 righe: la sentinella in
-        // più dice se il client è troppo indietro. Se lo è, o se dichiara un
-        // `since` più avanti del server, si manda uno snapshot.
-        const replay = listBoardOps(id, since, MAX_REPLAY_EVENTS + 1);
-        if (replay.length > MAX_REPLAY_EVENTS || since > getBoardRev(id)) {
-          const board = getBoard(id);
-          if (board) sendReset(board);
-        } else {
-          for (const event of compactReplay(replay)) send(event);
-        }
+        // Il replay è asincrono (SQLite o PostgreSQL): l'iscrizione è già
+        // attiva, quindi gli eventi nel frattempo restano in `buffered`.
+        const initialize = async () => {
+          try {
+            // Si leggono al massimo MAX_REPLAY_EVENTS + 1 righe: la sentinella
+            // in più dice se il client è troppo indietro. Se lo è, o se
+            // dichiara un `since` più avanti del server, si manda uno snapshot.
+            const replay = await listBoardOps(id, since, MAX_REPLAY_EVENTS + 1);
+            const rev = await getBoardRev(id);
+            if (replay.length > MAX_REPLAY_EVENTS || since > rev) {
+              const board = await getBoard(id);
+              if (board) sendReset(board);
+            } else {
+              for (const event of compactReplay(replay)) send(event);
+            }
 
-        live = true;
-        buffered.sort((a, b) => a.seq - b.seq).forEach(send);
+            live = true;
+            buffered.sort((a, b) => a.seq - b.seq).forEach(send);
 
-        if (closed) return;
+            if (closed) return;
 
-        enqueue(encoder.encode(": connected\n\n"));
+            enqueue(encoder.encode(": connected\n\n"));
 
-        ping = setInterval(() => {
-          if (closed) return;
-          enqueue(encoder.encode(": ping\n\n"));
-        }, 15_000);
+            ping = setInterval(() => {
+              if (closed) return;
+              enqueue(encoder.encode(": ping\n\n"));
+            }, 15_000);
 
-        onAbort = () => close();
-        if (request.signal.aborted) close();
-        else request.signal.addEventListener("abort", onAbort);
+            onAbort = () => close();
+            if (request.signal.aborted) close();
+            else request.signal.addEventListener("abort", onAbort);
+          } catch {
+            // database non raggiungibile: il client si riconnetterà da solo
+            close();
+          }
+        };
+
+        void initialize();
       },
       cancel() {
         cleanup();

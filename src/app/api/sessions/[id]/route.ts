@@ -29,7 +29,7 @@ export async function PATCH(request: Request, { params }: Ctx) {
     updates.avatar = normalizeAvatar(body.avatar);
   }
 
-  const session = touchSession(id, token, updates);
+  const session = await touchSession(id, token, updates);
   if (!session) return Response.json({ error: "Sessione non trovata" }, { status: 404 });
   return Response.json(session);
 }
@@ -41,6 +41,6 @@ export async function DELETE(request: Request, { params }: Ctx) {
 
   const { id } = await params;
   const token = sessionTokenFromRequest(request);
-  deleteSession(id, token);
+  await deleteSession(id, token);
   return Response.json({ ok: true });
 }

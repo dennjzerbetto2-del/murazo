@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Immagine troppo grande" }, { status: 413 });
   }
 
-  const url = saveImageUpload(data, contentType);
+  const url = await saveImageUpload(data, contentType);
   if (!url) {
     return Response.json(
       { error: "Formato immagine non supportato o file troppo grande" },
