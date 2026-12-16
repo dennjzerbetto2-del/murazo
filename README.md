@@ -132,6 +132,52 @@ I file `.env*` sono ignorati da Git.
 | `DELETE` | `/api/sessions/[id]` | Chiude la sessione |
 | `POST` | `/api/uploads` | Carica un'immagine e la salva nel database |
 | `GET` | `/api/uploads/[id]` | Serve un'immagine caricata dal database |
+| `POST` | `/api/mcp` | Endpoint MCP (JSON-RPC 2.0, Streamable HTTP) per client LLM |
+
+## API MCP per LLM
+
+Murazo espone un server MCP (Model Context Protocol) su `/api/mcp` con trasporto Streamable HTTP: le richieste JSON-RPC 2.0 viaggiano in `POST` (singole o in batch), `GET` con `Accept: text/event-stream` apre uno stream SSE opzionale e `DELETE` chiude la sessione. L'endpoint è pensato per essere configurato come server MCP remoto in un client LLM.
+
+Autenticazione tramite `Authorization: Bearer <token>`:
+
+- **token amministratore** da `POST /api/admin/login` con `{ "password": "..." }`;
+- **token ospite** da `POST /api/guests` (stessi permessi di un ospite dell'editor: può modificare solo i propri elementi e commenti).
+
+La scoperta (`initialize`, `tools/list`, `resources/list`) funziona anche senza token; gli strumenti che richiedono permessi rispondono con `isError: true` e un messaggio esplicativo. Gli strumenti:
+
+| Area | Strumenti |
+| --- | --- |
+| Board | `list_boards`, `get_board`, `create_board`, `delete_board`, `update_board_title` |
+| Elementi | `upsert_element`, `delete_element`, `reorder_elements` |
+| Commenti | `list_comments`, `add_comment`, `reply_to_comment`, `resolve_comment`, `delete_comment` |
+| Template | `list_templates`, `get_template`, `create_template`, `rename_template`, `delete_template` |
+| Timer | `start_timer`, `stop_timer` |
+| Immagini | `upload_image` (base64, restituisce l'URL da usare in `upsert_element`) |
+
+Sono disponibili anche risorse MCP in sola lettura: `murazo://board/{id}`, `murazo://template/{id}` e `murazo://boards` (solo admin). Le modifiche passano dall'op log e vengono pubblicate via SSE agli utenti connessi alla board.
+
+Esempio di verifica:
+
+```bash
+curl -s http://localhost:3000/api/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <token-admin-o-ospite>' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Esempio di configurazione per un client che supporta Streamable HTTP:
+
+```json
+{
+  "mcpServers": {
+    "murazo": {
+      "type": "http",
+      "url": "http://localhost:3000/api/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
 
 ## Struttura del progetto
 
@@ -164,6 +210,8 @@ src/
     element-clipboard.ts     # Appunti interni per copiare/incollare elementi
     line-geometry.ts         # Geometria condivisa di forme e linee
     uploads.ts               # Upload immagini su database (con fallback legacy su disco)
+    mcp/protocol.ts          # Tipi, errori JSON-RPC e costanti MCP
+    mcp/server.ts            # Strumenti, risorse e dispatch del server MCP
     boards-client.ts         # Client API delle board
     images-client.ts         # Appunti e upload immagini
   store/useBoardStore.ts     # Stato Zustand della board
