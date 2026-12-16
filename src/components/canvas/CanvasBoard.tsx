@@ -100,60 +100,34 @@ function imageFilesFromClipboard(data: DataTransfer | null): File[] {
   return files;
 }
 
-/** Estrae un URL immagine dagli appunti (es. "Copia immagine" dal browser). */
-function imageUrlFromClipboard(data: DataTransfer | null): string | null {
+/** Estrae un data URL immagine dagli appunti (es. HTML con <img src="data:...">). */
+function imageDataUrlFromClipboard(data: DataTransfer | null): string | null {
   if (!data) return null;
 
   const html = data.getData("text/html");
   if (html) {
-    try {
-      const doc = new DOMParser().parseFromString(html, "text/html");
-      const img = doc.querySelector("img[src]");
-      const src = img?.getAttribute("src")?.trim();
-      if (!src) {
-        /* nessuna immagine nell'HTML */
-      } else if (/^https?:\/\//i.test(src) || /^data:image\//i.test(src)) {
-        return src;
-      } else if (src.startsWith("/api/uploads/")) {
-        return new URL(src, window.location.origin).toString();
-      }
-    } catch {
-      /* HTML non leggibile: ignora */
-    }
+    const match = html.match(/<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    const src = (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
+    if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(src)) return src;
   }
 
-  const uriList = data.getData("text/uri-list") || data.getData("text/plain");
-  if (uriList) {
-    const line = uriList
-      .split("\n")
-      .map((value) => value.trim())
-      .find((value) => value && !value.startsWith("#"));
-    if (line && /^https?:\/\//i.test(line) && /\.(avif|gif|jpe?g|png|svg|webp)(?:[?#].*)?$/i.test(line)) {
-      return line;
-    }
-    if (line && /^data:image\//i.test(line)) return line;
-  }
+  const text = data.getData("text/plain")?.trim() ?? "";
+  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(text)) return text;
 
   return null;
 }
 
-async function fetchImageAsFile(url: string): Promise<File | null> {
+function dataUrlToFile(url: string): File | null {
+  const match = url.match(/^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+
+  const type = match[1].toLowerCase();
   try {
-    if (url.startsWith("data:image/")) {
-      const res = await fetch(url);
-      const blob = await res.blob();
-      if (!blob.type.startsWith("image/")) return null;
-      return new File([blob], "pasted-image", { type: blob.type });
-    }
-
-    const res = await fetch(url, { mode: "cors", credentials: "omit" });
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    if (!blob.type.startsWith("image/")) return null;
-
-    const type = blob.type || "image/png";
+    const binary = atob(match[2].replace(/\s/g, ""));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
     const ext = type.split("/")[1]?.split("+")[0] || "png";
-    return new File([blob], `pasted-image.${ext}`, { type });
+    return new File([bytes], `pasted-image.${ext}`, { type });
   } catch {
     return null;
   }
@@ -651,19 +625,17 @@ export default function CanvasBoard() {
         return;
       }
 
-      // immagini copiate dal browser come URL/HTML (nessun file nel clipboard)
+      // immagini copiate come data URL nell'HTML/nel testo (nessun file nel clipboard)
       if (!copiedHere) {
-        const imageUrl = imageUrlFromClipboard(e.clipboardData);
-        if (imageUrl) {
+        const imageDataUrl = imageDataUrlFromClipboard(e.clipboardData);
+        if (imageDataUrl) {
           e.preventDefault();
-          void (async () => {
-            const file = await fetchImageAsFile(imageUrl);
-            if (file) {
-              await pasteImages([file]);
-              return;
-            }
+          const file = dataUrlToFile(imageDataUrl);
+          if (file) {
+            void pasteImages([file]);
+          } else {
             pasteInternalElements();
-          })();
+          }
           return;
         }
       }
