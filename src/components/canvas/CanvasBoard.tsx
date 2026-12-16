@@ -100,6 +100,65 @@ function imageFilesFromClipboard(data: DataTransfer | null): File[] {
   return files;
 }
 
+/** Estrae un URL immagine dagli appunti (es. "Copia immagine" dal browser). */
+function imageUrlFromClipboard(data: DataTransfer | null): string | null {
+  if (!data) return null;
+
+  const html = data.getData("text/html");
+  if (html) {
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const img = doc.querySelector("img[src]");
+      const src = img?.getAttribute("src")?.trim();
+      if (!src) {
+        /* nessuna immagine nell'HTML */
+      } else if (/^https?:\/\//i.test(src) || /^data:image\//i.test(src)) {
+        return src;
+      } else if (src.startsWith("/api/uploads/")) {
+        return new URL(src, window.location.origin).toString();
+      }
+    } catch {
+      /* HTML non leggibile: ignora */
+    }
+  }
+
+  const uriList = data.getData("text/uri-list") || data.getData("text/plain");
+  if (uriList) {
+    const line = uriList
+      .split("\n")
+      .map((value) => value.trim())
+      .find((value) => value && !value.startsWith("#"));
+    if (line && /^https?:\/\//i.test(line) && /\.(avif|gif|jpe?g|png|svg|webp)(?:[?#].*)?$/i.test(line)) {
+      return line;
+    }
+    if (line && /^data:image\//i.test(line)) return line;
+  }
+
+  return null;
+}
+
+async function fetchImageAsFile(url: string): Promise<File | null> {
+  try {
+    if (url.startsWith("data:image/")) {
+      const res = await fetch(url);
+      const blob = await res.blob();
+      if (!blob.type.startsWith("image/")) return null;
+      return new File([blob], "pasted-image", { type: blob.type });
+    }
+
+    const res = await fetch(url, { mode: "cors", credentials: "omit" });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob.type.startsWith("image/")) return null;
+
+    const type = blob.type || "image/png";
+    const ext = type.split("/")[1]?.split("+")[0] || "png";
+    return new File([blob], `pasted-image.${ext}`, { type });
+  } catch {
+    return null;
+  }
+}
+
 function useLoadedImage(src: string): HTMLImageElement | null {
   const [loaded, setLoaded] = useState<{ src: string; image: HTMLImageElement } | null>(null);
 
@@ -564,6 +623,23 @@ export default function CanvasBoard() {
     const handlePaste = (e: ClipboardEvent) => {
       if (editingIdRef.current || isEditableTarget(e.target)) return;
 
+      const pasteInternalElements = () => {
+        const copied = readElementClipboard();
+        if (copied.length === 0) return false;
+        const stage = stageRef.current;
+        const { viewport: vp } = useBoardStore.getState();
+        const pointer = stage?.getPointerPosition?.();
+        const stageWidth = stage?.width?.() ?? window.innerWidth;
+        const stageHeight = stage?.height?.() ?? window.innerHeight;
+        const screen = pointer ?? { x: stageWidth / 2, y: stageHeight / 2 };
+        const center = {
+          x: (screen.x - vp.x) / vp.scale,
+          y: (screen.y - vp.y) / vp.scale,
+        };
+        useBoardStore.getState().addElements(instantiateTemplate(copied, center));
+        return true;
+      };
+
       // prima le immagini vere (screenshot, file copiati dal sistema), a meno
       // che la copia non sia stata fatta poco fa dentro Murazo
       const files = imageFilesFromClipboard(e.clipboardData);
@@ -575,23 +651,26 @@ export default function CanvasBoard() {
         return;
       }
 
+      // immagini copiate dal browser come URL/HTML (nessun file nel clipboard)
+      if (!copiedHere) {
+        const imageUrl = imageUrlFromClipboard(e.clipboardData);
+        if (imageUrl) {
+          e.preventDefault();
+          void (async () => {
+            const file = await fetchImageAsFile(imageUrl);
+            if (file) {
+              await pasteImages([file]);
+              return;
+            }
+            pasteInternalElements();
+          })();
+          return;
+        }
+      }
+
       // poi gli elementi copiati dalla board: chiunque può incollarne una
       // copia, che il server assegna al nuovo proprietario
-      const copied = readElementClipboard();
-      if (copied.length === 0) return;
-
-      e.preventDefault();
-      const stage = stageRef.current;
-      const { viewport: vp } = useBoardStore.getState();
-      const pointer = stage?.getPointerPosition?.();
-      const stageWidth = stage?.width?.() ?? window.innerWidth;
-      const stageHeight = stage?.height?.() ?? window.innerHeight;
-      const screen = pointer ?? { x: stageWidth / 2, y: stageHeight / 2 };
-      const center = {
-        x: (screen.x - vp.x) / vp.scale,
-        y: (screen.y - vp.y) / vp.scale,
-      };
-      useBoardStore.getState().addElements(instantiateTemplate(copied, center));
+      if (pasteInternalElements()) e.preventDefault();
     };
 
     window.addEventListener("paste", handlePaste);
