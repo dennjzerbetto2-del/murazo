@@ -7,7 +7,7 @@ import { isCanvasElement } from "@/lib/element-validation";
 export async function GET(request: Request) {
   // riferimento esplicito alla request: la risposta è sempre dinamica
   void new URL(request.url);
-  return Response.json({ templates: listTemplates() });
+  return Response.json({ templates: await listTemplates() });
 }
 
 export async function POST(request: Request) {
@@ -17,7 +17,7 @@ export async function POST(request: Request) {
   if (invalidType) return invalidType;
 
   // salvare un template modifica un asset condiviso: solo l'amministratore
-  const forbidden = adminOnlyRejection(request);
+  const forbidden = await adminOnlyRejection(request);
   if (forbidden) return forbidden;
 
   const body = await request.json().catch(() => null);
@@ -29,7 +29,7 @@ export async function POST(request: Request) {
   let defaultTitle = "Template senza titolo";
 
   if (typeof body.boardId === "string" && body.boardId.trim()) {
-    const board = getBoard(body.boardId);
+    const board = await getBoard(body.boardId);
     if (!board) return Response.json({ error: "Board non trovata" }, { status: 404 });
     elements = board.elements;
     defaultTitle = board.title;
@@ -50,5 +50,5 @@ export async function POST(request: Request) {
   const title =
     typeof body.title === "string" && body.title.trim().length > 0 ? body.title.trim() : defaultTitle;
 
-  return Response.json(createTemplate(title, elements), { status: 201 });
+  return Response.json(await createTemplate(title, elements), { status: 201 });
 }

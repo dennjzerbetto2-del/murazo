@@ -1,10 +1,8 @@
-import { DatabaseSync } from "node:sqlite";
-import fs from "node:fs";
-import path from "node:path";
 import { nanoid } from "nanoid";
 import type { BoardComment, BoardTimer, CanvasElement, CommentAuthor, CommentReply } from "@/types";
 import type { BoardDetail, BoardSummary, CreatedSession, SessionInfo, TemplateDetail, TemplateSummary } from "@/types/api";
 import type { BoardEvent, BoardOp } from "@/types/sync";
+import type { DbDriver, DbExecutor, DbRow, SqlParam } from "@/lib/db-driver";
 import { instantiateTemplateAt } from "@/lib/template-elements";
 import { createSessionToken, hashSessionToken, sessionTokenMatches } from "@/lib/session-token";
 import { COMMENT_MAX_LENGTH, COMMENT_REPLY_MAX_LENGTH } from "@/lib/comments";
@@ -15,149 +13,77 @@ import {
   type BoardPrincipal,
 } from "@/lib/ownership";
 
-const DB_PATH = process.env.MURAZO_DB ?? path.join(process.cwd(), "data", "murazo.db");
-
-type Row = Record<string, unknown>;
-
 declare global {
   // evita di riaprire il database ad ogni hot reload in sviluppo
-  var __murazoDb: DatabaseSync | undefined;
+  var __murazoDbDriver: Promise<DbDriver> | undefined;
 }
 
-function ensureSchema(db: DatabaseSync) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS boards (
-      id         TEXT PRIMARY KEY,
-      title      TEXT NOT NULL,
-      viewport   TEXT NOT NULL DEFAULT '{"x":0,"y":0,"scale":1}',
-      timer      TEXT,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS elements (
-      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      id       TEXT NOT NULL,
-      type     TEXT NOT NULL,
-      data     TEXT NOT NULL,
-      z        INTEGER NOT NULL,
-      PRIMARY KEY (board_id, id)
-    );
-
-    CREATE TABLE IF NOT EXISTS sessions (
-      id           TEXT PRIMARY KEY,
-      board_id     TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      name         TEXT NOT NULL,
-      avatar       TEXT NOT NULL DEFAULT '',
-      color        TEXT NOT NULL,
-      token_hash   TEXT NOT NULL DEFAULT '',
-      created_at   INTEGER NOT NULL,
-      last_seen_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS guests (
-      id         TEXT PRIMARY KEY,
-      token_hash TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS board_ops (
-      seq        INTEGER PRIMARY KEY AUTOINCREMENT,
-      board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      client_id  TEXT NOT NULL,
-      op         TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS element_tombstones (
-      board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      id         TEXT NOT NULL,
-      deleted_at INTEGER NOT NULL,
-      PRIMARY KEY (board_id, id)
-    );
-
-    CREATE TABLE IF NOT EXISTS comments (
-      board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      id         TEXT NOT NULL,
-      data       TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      PRIMARY KEY (board_id, id)
-    );
-
-    CREATE TABLE IF NOT EXISTS comment_tombstones (
-      board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-      id         TEXT NOT NULL,
-      deleted_at INTEGER NOT NULL,
-      PRIMARY KEY (board_id, id)
-    );
-
-    CREATE TABLE IF NOT EXISTS templates (
-      id         TEXT PRIMARY KEY,
-      title      TEXT NOT NULL,
-      elements   TEXT NOT NULL DEFAULT '[]',
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_elements_board ON elements(board_id, z);
-    CREATE INDEX IF NOT EXISTS idx_sessions_board ON sessions(board_id, last_seen_at);
-    CREATE INDEX IF NOT EXISTS idx_board_ops_board ON board_ops(board_id, seq);
-    CREATE INDEX IF NOT EXISTS idx_comments_board ON comments(board_id, created_at);
-  `);
-
-  // migrazione per i database creati prima dell'introduzione del timer
-  const boardColumns = db.prepare("PRAGMA table_info(boards)").all() as Row[];
-  if (!boardColumns.some((column) => String(column.name) === "timer")) {
-    db.exec("ALTER TABLE boards ADD COLUMN timer TEXT");
+/**
+ * Connessione PostgreSQL opzionale. Se `MURAZO_DATABASE_URL` (oppure
+ * `MURAZO_DB`/`DATABASE_URL`) contiene un URL `postgres://`, l'app usa
+ * PostgreSQL; altrimenti resta su SQLite (`MURAZO_DB` o `data/murazo.db`).
+ */
+function resolvePostgresUrl(): string | null {
+  const explicit = process.env.MURAZO_DATABASE_URL?.trim();
+  if (explicit) {
+    if (!/^postgres(ql)?:\/\//i.test(explicit)) {
+      throw new Error("MURAZO_DATABASE_URL deve essere un URL PostgreSQL");
+    }
+    return explicit;
   }
 
-  // migrazione per i database creati prima dell'introduzione degli avatar
-  const sessionColumns = db.prepare("PRAGMA table_info(sessions)").all() as Row[];
-  if (!sessionColumns.some((column) => String(column.name) === "avatar")) {
-    db.exec("ALTER TABLE sessions ADD COLUMN avatar TEXT NOT NULL DEFAULT ''");
-  }
-  // migrazione per le sessioni create prima dell'introduzione del token privato:
-  // restano valide per la presenza ma non possono più essere modificate.
-  if (!sessionColumns.some((column) => String(column.name) === "token_hash")) {
-    db.exec("ALTER TABLE sessions ADD COLUMN token_hash TEXT NOT NULL DEFAULT ''");
-  }
+  const murazoDb = process.env.MURAZO_DB?.trim();
+  if (murazoDb && /^postgres(ql)?:\/\//i.test(murazoDb)) return murazoDb;
+
+  const databaseUrl = process.env.DATABASE_URL?.trim();
+  if (databaseUrl && /^postgres(ql)?:\/\//i.test(databaseUrl)) return databaseUrl;
+
+  return null;
 }
 
-function openDatabase(): DatabaseSync {
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-  const db = new DatabaseSync(DB_PATH);
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA foreign_keys = ON");
-  ensureSchema(db);
-  return db;
+async function createDriver(): Promise<DbDriver> {
+  const postgresUrl = resolvePostgresUrl();
+  if (postgresUrl) {
+    const { createPostgresDriver } = await import("@/lib/db-postgres");
+    return createPostgresDriver(postgresUrl);
+  }
+
+  const { createSqliteDriver } = await import("@/lib/db-sqlite");
+  return createSqliteDriver();
 }
 
-// dopo un hot reload il modulo viene rivalutato ma la connessione resta in
-// globalThis: questo flag forza una nuova verifica dello schema.
-let schemaEnsured = false;
-
-export function getDb(): DatabaseSync {
-  if (!globalThis.__murazoDb) {
-    globalThis.__murazoDb = openDatabase();
-    schemaEnsured = true;
-  } else if (!schemaEnsured) {
-    ensureSchema(globalThis.__murazoDb);
-    schemaEnsured = true;
+/** Driver attivo; la promessa evita di aprire più pool/connessioni. */
+export function getDbDriver(): Promise<DbDriver> {
+  if (!globalThis.__murazoDbDriver) {
+    globalThis.__murazoDbDriver = createDriver().catch((error) => {
+      globalThis.__murazoDbDriver = undefined;
+      throw error;
+    });
   }
-  return globalThis.__murazoDb;
+  return globalThis.__murazoDbDriver;
+}
+
+/**
+ * Su PostgreSQL `BEGIN IMMEDIATE` non esiste: si serializzano le operazioni
+ * della stessa board con un advisory lock transazionale. Su SQLite la
+ * transazione è già esclusiva.
+ */
+async function lockBoard(tx: DbExecutor, boardId: string) {
+  if (tx.dialect === "postgres") {
+    await tx.run("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", [boardId]);
+  }
 }
 
 /* ------------------------------- boards ------------------------------- */
 
-export function listBoards(): BoardSummary[] {
-  const rows = getDb()
-    .prepare(
-      `SELECT b.id, b.title, b.created_at, b.updated_at,
-              (SELECT COUNT(*) FROM elements e WHERE e.board_id = b.id) AS element_count
-       FROM boards b
-       ORDER BY b.updated_at DESC`
-    )
-    .all() as Row[];
+export async function listBoards(): Promise<BoardSummary[]> {
+  const db = await getDbDriver();
+  const rows = await db.all<DbRow>(
+    `SELECT b.id, b.title, b.created_at, b.updated_at,
+            (SELECT COUNT(*) FROM elements e WHERE e.board_id = b.id) AS element_count
+     FROM boards b
+     ORDER BY b.updated_at DESC`
+  );
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -193,65 +119,82 @@ function parseTimer(raw: unknown): BoardTimer | null {
   }
 }
 
-export function getBoard(id: string): BoardDetail | null {
-  const row = getDb()
-    .prepare("SELECT id, title, viewport, timer, created_at, updated_at FROM boards WHERE id = ?")
-    .get(id) as Row | undefined;
-  if (!row) return null;
+export async function getBoard(id: string): Promise<BoardDetail | null> {
+  const driver = await getDbDriver();
 
-  // `rev` va letto prima degli elementi: se un'operazione arriva nel mezzo,
-  // gli elementi la includono già e il replay da `rev` è idempotente.
-  const rev = getBoardRev(String(row.id));
+  // lettura in una sola transazione: revisione, elementi e commenti
+  // appartengono allo stesso snapshot anche con PostgreSQL
+  return driver.read(async (db) => {
+    const row = await db.get<DbRow>(
+      "SELECT id, title, viewport, timer, created_at, updated_at FROM boards WHERE id = ?",
+      [id]
+    );
+    if (!row) return null;
 
-  const elementRows = getDb()
-    .prepare("SELECT data FROM elements WHERE board_id = ? ORDER BY z ASC")
-    .all(id) as Row[];
+    // `rev` va letto prima degli elementi: se un'operazione arriva nel mezzo,
+    // gli elementi la includono già e il replay da `rev` è idempotente.
+    const revRow = await db.get<DbRow>(
+      "SELECT COALESCE(MAX(seq), 0) AS rev FROM board_ops WHERE board_id = ?",
+      [id]
+    );
+    const rev = Number(revRow?.rev ?? 0);
 
-  const commentRows = getDb()
-    .prepare("SELECT data FROM comments WHERE board_id = ? ORDER BY created_at ASC, id ASC")
-    .all(id) as Row[];
-  const comments: BoardComment[] = [];
-  for (const row of commentRows) {
-    try {
-      comments.push(JSON.parse(String(row.data)) as BoardComment);
-    } catch {
-      /* commento corrotto: si ignora */
+    const elementRows = await db.all<DbRow>(
+      "SELECT data FROM elements WHERE board_id = ? ORDER BY z ASC",
+      [id]
+    );
+
+    const commentRows = await db.all<DbRow>(
+      "SELECT data FROM comments WHERE board_id = ? ORDER BY created_at ASC, id ASC",
+      [id]
+    );
+    const comments: BoardComment[] = [];
+    for (const commentRow of commentRows) {
+      try {
+        comments.push(JSON.parse(String(commentRow.data)) as BoardComment);
+      } catch {
+        /* commento corrotto: si ignora */
+      }
     }
-  }
 
-  let viewport = { x: 0, y: 0, scale: 1 };
-  try {
-    viewport = JSON.parse(String(row.viewport));
-  } catch {
-    /* valore corrotto: si riparte dal default */
-  }
+    let viewport = { x: 0, y: 0, scale: 1 };
+    try {
+      viewport = JSON.parse(String(row.viewport));
+    } catch {
+      /* valore corrotto: si riparte dal default */
+    }
 
-  return {
-    id: String(row.id),
-    title: String(row.title),
-    viewport,
-    elements: elementRows.map((r) => JSON.parse(String(r.data)) as CanvasElement),
-    timer: parseTimer(row.timer),
-    comments,
-    rev,
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-  };
+    return {
+      id: String(row.id),
+      title: String(row.title),
+      viewport,
+      elements: elementRows.map((r) => JSON.parse(String(r.data)) as CanvasElement),
+      timer: parseTimer(row.timer),
+      comments,
+      rev,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+  });
 }
 
 /** Ultimo `seq` dell'op log per la board (0 se non ci sono operazioni). */
-export function getBoardRev(id: string): number {
-  const row = getDb()
-    .prepare("SELECT COALESCE(MAX(seq), 0) AS rev FROM board_ops WHERE board_id = ?")
-    .get(id) as Row | undefined;
+export async function getBoardRev(id: string): Promise<number> {
+  const db = await getDbDriver();
+  const row = await db.get<DbRow>(
+    "SELECT COALESCE(MAX(seq), 0) AS rev FROM board_ops WHERE board_id = ?",
+    [id]
+  );
   return Number(row?.rev ?? 0);
 }
 
-export function createBoard(title = "Board senza titolo", id = nanoid()): BoardDetail {
+export async function createBoard(title = "Board senza titolo", id = nanoid()): Promise<BoardDetail> {
   const now = Date.now();
-  getDb()
-    .prepare("INSERT INTO boards (id, title, viewport, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-    .run(id, title, JSON.stringify({ x: 0, y: 0, scale: 1 }), now, now);
+  const db = await getDbDriver();
+  await db.run(
+    "INSERT INTO boards (id, title, viewport, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+    [id, title, JSON.stringify({ x: 0, y: 0, scale: 1 }), now, now]
+  );
 
   return {
     id,
@@ -266,38 +209,43 @@ export function createBoard(title = "Board senza titolo", id = nanoid()): BoardD
   };
 }
 
-export function boardExists(id: string): boolean {
-  const row = getDb().prepare("SELECT 1 AS ok FROM boards WHERE id = ?").get(id) as Row | undefined;
+export async function boardExists(id: string): Promise<boolean> {
+  const db = await getDbDriver();
+  const row = await db.get<DbRow>("SELECT 1 AS ok FROM boards WHERE id = ?", [id]);
   return Boolean(row);
 }
 
-export function saveBoard(
+export async function saveBoard(
   id: string,
   payload: {
     title?: string;
     viewport?: { x: number; y: number; scale: number };
     elements?: CanvasElement[];
   }
-): BoardDetail | null {
-  const db = getDb();
-  if (!boardExists(id)) return null;
+): Promise<BoardDetail | null> {
+  const driver = await getDbDriver();
+  const saved = await driver.transaction(async (db) => {
+    await lockBoard(db, id);
+    const exists = await db.get<DbRow>("SELECT 1 AS ok FROM boards WHERE id = ?", [id]);
+    if (!exists) return false;
 
-  const now = Date.now();
-  db.exec("BEGIN");
-  try {
+    const now = Date.now();
     if (typeof payload.title === "string") {
-      db.prepare("UPDATE boards SET title = ? WHERE id = ?").run(payload.title, id);
+      await db.run("UPDATE boards SET title = ? WHERE id = ?", [payload.title, id]);
     }
     if (payload.viewport) {
-      db.prepare("UPDATE boards SET viewport = ? WHERE id = ?").run(JSON.stringify(payload.viewport), id);
+      await db.run("UPDATE boards SET viewport = ? WHERE id = ?", [
+        JSON.stringify(payload.viewport),
+        id,
+      ]);
     }
     if (Array.isArray(payload.elements)) {
       // l'endpoint legacy è riservato all'admin, ma non deve rubare gli
       // elementi degli ospiti già presenti: conserva il proprietario originale
       const previousOwners = new Map<string, string>();
-      const existingRows = db
-        .prepare("SELECT id, data FROM elements WHERE board_id = ?")
-        .all(id) as Row[];
+      const existingRows = await db.all<DbRow>("SELECT id, data FROM elements WHERE board_id = ?", [
+        id,
+      ]);
       for (const row of existingRows) {
         try {
           const existing = JSON.parse(String(row.data)) as CanvasElement;
@@ -307,28 +255,32 @@ export function saveBoard(
         }
       }
 
-      db.prepare("DELETE FROM elements WHERE board_id = ?").run(id);
-      db.prepare("DELETE FROM element_tombstones WHERE board_id = ?").run(id);
-      const insert = db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)");
-      payload.elements.forEach((el, index) => {
+      await db.run("DELETE FROM elements WHERE board_id = ?", [id]);
+      await db.run("DELETE FROM element_tombstones WHERE board_id = ?", [id]);
+      for (let index = 0; index < payload.elements.length; index++) {
+        const el = payload.elements[index];
         const ownerId = previousOwners.get(el.id) ?? ADMIN_OWNER_ID;
         const element = { ...el, ownerId } as CanvasElement;
-        insert.run(id, element.id, element.type, JSON.stringify(element), index);
-      });
+        await db.run(
+          "INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)",
+          [id, element.id, element.type, JSON.stringify(element), index]
+        );
+      }
     }
-    db.prepare("UPDATE boards SET updated_at = ? WHERE id = ?").run(now, id);
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+    await db.run("UPDATE boards SET updated_at = ? WHERE id = ?", [now, id]);
+    return true;
+  });
 
-  return getBoard(id);
+  return saved ? getBoard(id) : null;
 }
 
-export function deleteBoard(id: string): boolean {
-  const result = getDb().prepare("DELETE FROM boards WHERE id = ?").run(id);
-  return Number(result.changes) > 0;
+export async function deleteBoard(id: string): Promise<boolean> {
+  const driver = await getDbDriver();
+  return driver.transaction(async (db) => {
+    await lockBoard(db, id);
+    const result = await db.run("DELETE FROM boards WHERE id = ?", [id]);
+    return result.changes > 0;
+  });
 }
 
 /* ------------------------------ templates ----------------------------- */
@@ -342,10 +294,21 @@ function parseTemplateElements(raw: unknown): CanvasElement[] {
   }
 }
 
-export function listTemplates(): TemplateSummary[] {
-  const rows = getDb()
-    .prepare("SELECT id, title, elements, created_at, updated_at FROM templates ORDER BY updated_at DESC")
-    .all() as Row[];
+function templateDetailFromRow(row: DbRow): TemplateDetail {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    elements: parseTemplateElements(row.elements),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+export async function listTemplates(): Promise<TemplateSummary[]> {
+  const db = await getDbDriver();
+  const rows = await db.all<DbRow>(
+    "SELECT id, title, elements, created_at, updated_at FROM templates ORDER BY updated_at DESC"
+  );
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -356,49 +319,50 @@ export function listTemplates(): TemplateSummary[] {
   }));
 }
 
-export function getTemplate(id: string): TemplateDetail | null {
-  const row = getDb()
-    .prepare("SELECT id, title, elements, created_at, updated_at FROM templates WHERE id = ?")
-    .get(id) as Row | undefined;
-  if (!row) return null;
-
-  return {
-    id: String(row.id),
-    title: String(row.title),
-    elements: parseTemplateElements(row.elements),
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-  };
+export async function getTemplate(id: string): Promise<TemplateDetail | null> {
+  const db = await getDbDriver();
+  const row = await db.get<DbRow>(
+    "SELECT id, title, elements, created_at, updated_at FROM templates WHERE id = ?",
+    [id]
+  );
+  return row ? templateDetailFromRow(row) : null;
 }
 
-export function createTemplate(
+export async function createTemplate(
   title = "Template senza titolo",
   elements: CanvasElement[] = [],
   id = nanoid()
-): TemplateDetail {
+): Promise<TemplateDetail> {
   const now = Date.now();
   const finalTitle = title.trim() || "Template senza titolo";
-  getDb()
-    .prepare("INSERT INTO templates (id, title, elements, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-    .run(id, finalTitle, JSON.stringify(elements), now, now);
+  const db = await getDbDriver();
+  await db.run(
+    "INSERT INTO templates (id, title, elements, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+    [id, finalTitle, JSON.stringify(elements), now, now]
+  );
 
   return { id, title: finalTitle, elements, createdAt: now, updatedAt: now };
 }
 
-export function renameTemplate(id: string, title: string): TemplateDetail | null {
+export async function renameTemplate(id: string, title: string): Promise<TemplateDetail | null> {
   const finalTitle = title.trim();
   if (!finalTitle) return null;
 
-  const result = getDb()
-    .prepare("UPDATE templates SET title = ?, updated_at = ? WHERE id = ?")
-    .run(finalTitle, Date.now(), id);
-  if (Number(result.changes) === 0) return null;
-  return getTemplate(id);
+  const db = await getDbDriver();
+  const row = await db.get<DbRow>(
+    `UPDATE templates
+     SET title = ?, updated_at = ?
+     WHERE id = ?
+     RETURNING id, title, elements, created_at, updated_at`,
+    [finalTitle, Date.now(), id]
+  );
+  return row ? templateDetailFromRow(row) : null;
 }
 
-export function deleteTemplate(id: string): boolean {
-  const result = getDb().prepare("DELETE FROM templates WHERE id = ?").run(id);
-  return Number(result.changes) > 0;
+export async function deleteTemplate(id: string): Promise<boolean> {
+  const db = await getDbDriver();
+  const result = await db.run("DELETE FROM templates WHERE id = ?", [id]);
+  return result.changes > 0;
 }
 
 /**
@@ -406,43 +370,46 @@ export function deleteTemplate(id: string): boolean {
  * riposizionati vicino all'origine, così la nuova board si apre sul contenuto
  * anche senza una viewport salvata.
  */
-export function createBoardFromTemplate(
+export async function createBoardFromTemplate(
   templateId: string,
   title?: string,
   id = nanoid()
-): BoardDetail | null {
-  const template = getTemplate(templateId);
-  if (!template) return null;
+): Promise<BoardDetail | null> {
+  const driver = await getDbDriver();
+  const created = await driver.transaction(async (db) => {
+    const templateRow = await db.get<DbRow>(
+      "SELECT id, title, elements FROM templates WHERE id = ?",
+      [templateId]
+    );
+    if (!templateRow) return false;
 
-  const elements = instantiateTemplateAt(template.elements, { x: 80, y: 80 }).map(
-    (el) => ({ ...el, ownerId: ADMIN_OWNER_ID }) as CanvasElement
-  );
-  const boardTitle = title?.trim() || template.title;
-  const now = Date.now();
-  const db = getDb();
+    const elements = instantiateTemplateAt(
+      parseTemplateElements(templateRow.elements),
+      { x: 80, y: 80 }
+    ).map((el) => ({ ...el, ownerId: ADMIN_OWNER_ID }) as CanvasElement);
+    const boardTitle = title?.trim() || String(templateRow.title);
+    const now = Date.now();
 
-  db.exec("BEGIN");
-  try {
-    db.prepare("INSERT INTO boards (id, title, viewport, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
-      id,
-      boardTitle,
-      JSON.stringify({ x: 0, y: 0, scale: 1 }),
-      now,
-      now
+    await db.run(
+      "INSERT INTO boards (id, title, viewport, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      [id, boardTitle, JSON.stringify({ x: 0, y: 0, scale: 1 }), now, now]
     );
 
-    const insert = db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)");
-    elements.forEach((el, index) => {
-      insert.run(id, el.id, el.type, JSON.stringify(el), index);
-    });
+    for (let index = 0; index < elements.length; index++) {
+      const el = elements[index];
+      await db.run("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)", [
+        id,
+        el.id,
+        el.type,
+        JSON.stringify(el),
+        index,
+      ]);
+    }
 
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+    return true;
+  });
 
-  return getBoard(id);
+  return created ? getBoard(id) : null;
 }
 
 /* ------------------------------ op log ------------------------------- */
@@ -450,16 +417,24 @@ export function createBoardFromTemplate(
 /** Errore interno usato per annullare un batch con operazioni non autorizzate. */
 class ForbiddenOpError extends Error {}
 
+/** Errore interno usato quando la board sparisce durante una transazione. */
+class BoardNotFoundError extends Error {}
+
 type AppliedOp = {
   op: BoardOp;
   /** L'upsert è stato scartato perché l'id è tombstonato. */
   ignored: boolean;
 };
 
-function readElementRow(db: DatabaseSync, boardId: string, id: string): CanvasElement | null {
-  const row = db
-    .prepare("SELECT data FROM elements WHERE board_id = ? AND id = ?")
-    .get(boardId, id) as Row | undefined;
+async function readElementRow(
+  db: DbExecutor,
+  boardId: string,
+  id: string
+): Promise<CanvasElement | null> {
+  const row = await db.get<DbRow>(
+    "SELECT data FROM elements WHERE board_id = ? AND id = ?",
+    [boardId, id]
+  );
   if (!row) return null;
   try {
     return JSON.parse(String(row.data)) as CanvasElement;
@@ -494,10 +469,15 @@ function sanitizeCommentAuthor(raw: unknown, principal: BoardPrincipal): Comment
   return { id: principal.ownerId, name, avatar, color };
 }
 
-function readCommentRow(db: DatabaseSync, boardId: string, id: string): BoardComment | null {
-  const row = db
-    .prepare("SELECT data FROM comments WHERE board_id = ? AND id = ?")
-    .get(boardId, id) as Row | undefined;
+async function readCommentRow(
+  db: DbExecutor,
+  boardId: string,
+  id: string
+): Promise<BoardComment | null> {
+  const row = await db.get<DbRow>(
+    "SELECT data FROM comments WHERE board_id = ? AND id = ?",
+    [boardId, id]
+  );
   if (!row) return null;
   try {
     return JSON.parse(String(row.data)) as BoardComment;
@@ -515,64 +495,68 @@ function ownsComment(principal: BoardPrincipal, authorId: string): boolean {
  * transazione). Lancia `ForbiddenOpError` se il principal non può modificare
  * l'elemento: il chiamante annulla l'intero batch.
  */
-function applyOpToDb(
-  db: DatabaseSync,
+async function applyOpToDb(
+  db: DbExecutor,
   boardId: string,
   op: BoardOp,
   principal: BoardPrincipal
-): AppliedOp {
+): Promise<AppliedOp> {
   switch (op.kind) {
     case "upsert": {
       const incoming = op.element;
       // un id cancellato non può essere resuscitato da un upsert in ritardo
-      const tombstone = db
-        .prepare("SELECT 1 AS ok FROM element_tombstones WHERE board_id = ? AND id = ?")
-        .get(boardId, incoming.id);
+      const tombstone = await db.get<DbRow>(
+        "SELECT 1 AS ok FROM element_tombstones WHERE board_id = ? AND id = ?",
+        [boardId, incoming.id]
+      );
       if (tombstone) return { op, ignored: true };
 
-      const existing = readElementRow(db, boardId, incoming.id);
+      const existing = await readElementRow(db, boardId, incoming.id);
       if (existing) {
         if (!canModifyElement(principal, existing)) throw new ForbiddenOpError();
         // il proprietario non cambia: l'admin può modificare gli elementi
         // degli ospiti senza impossessarsene
         const element = { ...incoming, ownerId: elementOwnerId(existing) } as CanvasElement;
-        db.prepare("UPDATE elements SET type = ?, data = ? WHERE board_id = ? AND id = ?").run(
+        await db.run("UPDATE elements SET type = ?, data = ? WHERE board_id = ? AND id = ?", [
           element.type,
           JSON.stringify(element),
           boardId,
-          element.id
-        );
+          element.id,
+        ]);
         return { op: { kind: "upsert", element }, ignored: false };
       }
 
       const element = { ...incoming, ownerId: principal.ownerId } as CanvasElement;
-      const row = db
-        .prepare("SELECT COALESCE(MAX(z), -1) + 1 AS next FROM elements WHERE board_id = ?")
-        .get(boardId) as Row;
-      db.prepare("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)").run(
+      const row = await db.get<DbRow>(
+        "SELECT COALESCE(MAX(z), -1) + 1 AS next FROM elements WHERE board_id = ?",
+        [boardId]
+      );
+      await db.run("INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)", [
         boardId,
         element.id,
         element.type,
         JSON.stringify(element),
-        Number(row.next ?? 0)
-      );
+        Number(row?.next ?? 0),
+      ]);
       return { op: { kind: "upsert", element }, ignored: false };
     }
     case "delete": {
-      const existing = readElementRow(db, boardId, op.id);
+      const existing = await readElementRow(db, boardId, op.id);
       if (existing && !canModifyElement(principal, existing)) throw new ForbiddenOpError();
 
-      db.prepare("DELETE FROM elements WHERE board_id = ? AND id = ?").run(boardId, op.id);
-      db.prepare(
-        "INSERT OR REPLACE INTO element_tombstones (board_id, id, deleted_at) VALUES (?, ?, ?)"
-      ).run(boardId, op.id, Date.now());
+      await db.run("DELETE FROM elements WHERE board_id = ? AND id = ?", [boardId, op.id]);
+      await db.run(
+        `INSERT INTO element_tombstones (board_id, id, deleted_at) VALUES (?, ?, ?)
+         ON CONFLICT (board_id, id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+        [boardId, op.id, Date.now()]
+      );
       // scollega le linee che puntavano all'elemento rimosso: i client fanno
       // la stessa pulizia applicando l'evento di delete, quindi restano allineati
       {
-        const lines = db
-          .prepare("SELECT id, data FROM elements WHERE board_id = ? AND type = 'line'")
-          .all(boardId) as Row[];
-        const update = db.prepare("UPDATE elements SET data = ? WHERE board_id = ? AND id = ?");
+        const lines = await db.all<DbRow>(
+          "SELECT id, data FROM elements WHERE board_id = ? AND type = 'line'",
+          [boardId]
+        );
         for (const row of lines) {
           try {
             const line = JSON.parse(String(row.data)) as {
@@ -586,7 +570,11 @@ function applyOpToDb(
               line.endId = undefined;
               line.startAnchor = undefined;
               line.endAnchor = undefined;
-              update.run(JSON.stringify(line), boardId, String(row.id));
+              await db.run("UPDATE elements SET data = ? WHERE board_id = ? AND id = ?", [
+                JSON.stringify(line),
+                boardId,
+                String(row.id),
+              ]);
             }
           } catch {
             /* linea corrotta: si ignora */
@@ -596,27 +584,33 @@ function applyOpToDb(
       return { op, ignored: false };
     }
     case "order": {
-      const update = db.prepare("UPDATE elements SET z = ? WHERE board_id = ? AND id = ?");
-      op.order.forEach((id, index) => update.run(index, boardId, id));
+      for (let index = 0; index < op.order.length; index++) {
+        await db.run("UPDATE elements SET z = ? WHERE board_id = ? AND id = ?", [
+          index,
+          boardId,
+          op.order[index],
+        ]);
+      }
       return { op, ignored: false };
     }
     case "timer":
       // il timer condiviso è una prerogativa dell'amministratore
       if (principal.kind !== "admin") throw new ForbiddenOpError();
-      db.prepare("UPDATE boards SET timer = ? WHERE id = ?").run(
+      await db.run("UPDATE boards SET timer = ? WHERE id = ?", [
         op.timer ? JSON.stringify(op.timer) : null,
-        boardId
-      );
+        boardId,
+      ]);
       return { op, ignored: false };
     case "comment_upsert": {
       const incoming = op.comment;
-      const tombstone = db
-        .prepare("SELECT 1 AS ok FROM comment_tombstones WHERE board_id = ? AND id = ?")
-        .get(boardId, incoming.id);
+      const tombstone = await db.get<DbRow>(
+        "SELECT 1 AS ok FROM comment_tombstones WHERE board_id = ? AND id = ?",
+        [boardId, incoming.id]
+      );
       // un commento eliminato non può essere resuscitato da un upsert in ritardo
       if (tombstone) return { op, ignored: true };
 
-      const existing = readCommentRow(db, boardId, incoming.id);
+      const existing = await readCommentRow(db, boardId, incoming.id);
       const now = Date.now();
 
       if (existing) {
@@ -668,11 +662,11 @@ function applyOpToDb(
           replies: nextReplies,
           updatedAt: now,
         };
-        db.prepare("UPDATE comments SET data = ? WHERE board_id = ? AND id = ?").run(
+        await db.run("UPDATE comments SET data = ? WHERE board_id = ? AND id = ?", [
           JSON.stringify(comment),
           boardId,
-          comment.id
-        );
+          comment.id,
+        ]);
         return { op: { kind: "comment_upsert", comment }, ignored: false };
       }
 
@@ -699,24 +693,29 @@ function applyOpToDb(
         comment.resolvedAt = now;
         comment.resolvedBy = principal.ownerId;
       }
-      db.prepare(
-        "INSERT INTO comments (board_id, id, data, created_at) VALUES (?, ?, ?, ?)"
-      ).run(boardId, comment.id, JSON.stringify(comment), createdAt);
+      await db.run("INSERT INTO comments (board_id, id, data, created_at) VALUES (?, ?, ?, ?)", [
+        boardId,
+        comment.id,
+        JSON.stringify(comment),
+        createdAt,
+      ]);
       return { op: { kind: "comment_upsert", comment }, ignored: false };
     }
     case "comment_delete": {
-      const existing = readCommentRow(db, boardId, op.id);
+      const existing = await readCommentRow(db, boardId, op.id);
       if (existing && !ownsComment(principal, existing.author.id)) throw new ForbiddenOpError();
-      db.prepare("DELETE FROM comments WHERE board_id = ? AND id = ?").run(boardId, op.id);
-      db.prepare(
-        "INSERT OR REPLACE INTO comment_tombstones (board_id, id, deleted_at) VALUES (?, ?, ?)"
-      ).run(boardId, op.id, Date.now());
+      await db.run("DELETE FROM comments WHERE board_id = ? AND id = ?", [boardId, op.id]);
+      await db.run(
+        `INSERT INTO comment_tombstones (board_id, id, deleted_at) VALUES (?, ?, ?)
+         ON CONFLICT (board_id, id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+        [boardId, op.id, Date.now()]
+      );
       return { op, ignored: false };
     }
     case "title":
       // solo l'amministratore può rinominare la board
       if (principal.kind !== "admin") throw new ForbiddenOpError();
-      db.prepare("UPDATE boards SET title = ? WHERE id = ?").run(op.title, boardId);
+      await db.run("UPDATE boards SET title = ? WHERE id = ?", [op.title, boardId]);
       return { op, ignored: false };
   }
 }
@@ -733,49 +732,54 @@ export type ApplyBoardOpsResult =
  * Se una singola operazione non è autorizzata l'intera transazione viene
  * annullata: l'op log non deve contenere modifiche parziali.
  */
-export function applyBoardOps(
+export async function applyBoardOps(
   boardId: string,
   clientId: string,
   ops: BoardOp[],
   principal: BoardPrincipal
-): ApplyBoardOpsResult {
-  const db = getDb();
-  if (!boardExists(boardId)) return { status: "not-found" };
+): Promise<ApplyBoardOpsResult> {
+  const driver = await getDbDriver();
 
-  const now = Date.now();
-  const events: BoardEvent[] = [];
-  db.exec("BEGIN IMMEDIATE");
   try {
-    const insert = db.prepare(
-      "INSERT INTO board_ops (board_id, client_id, op, created_at) VALUES (?, ?, ?, ?)"
-    );
-    for (const op of ops) {
-      const applied = applyOpToDb(db, boardId, op, principal);
-      // se l'upsert riguarda un id cancellato, il server lo rispedisce come
-      // delete: anche il client che l'ha inviato deve rimuoverlo dallo stato
-      const effectiveOp: BoardOp =
-        applied.ignored && op.kind === "upsert"
-          ? { kind: "delete", id: op.element.id }
-          : applied.ignored && op.kind === "comment_upsert"
-            ? { kind: "comment_delete", id: op.comment.id }
-            : applied.op;
-      const effectiveClientId = applied.ignored ? "__server__" : clientId;
-      const result = insert.run(boardId, effectiveClientId, JSON.stringify(effectiveOp), now);
-      events.push({
-        seq: Number(result.lastInsertRowid),
-        clientId: effectiveClientId,
-        op: effectiveOp,
-      });
-    }
-    db.prepare("UPDATE boards SET updated_at = ? WHERE id = ?").run(now, boardId);
-    db.exec("COMMIT");
+    const events = await driver.transaction(async (db) => {
+      await lockBoard(db, boardId);
+      const exists = await db.get<DbRow>("SELECT 1 AS ok FROM boards WHERE id = ?", [boardId]);
+      if (!exists) throw new BoardNotFoundError();
+
+      const now = Date.now();
+      const appliedEvents: BoardEvent[] = [];
+      for (const op of ops) {
+        const applied = await applyOpToDb(db, boardId, op, principal);
+        // se l'upsert riguarda un id cancellato, il server lo rispedisce come
+        // delete: anche il client che l'ha inviato deve rimuoverlo dallo stato
+        const effectiveOp: BoardOp =
+          applied.ignored && op.kind === "upsert"
+            ? { kind: "delete", id: op.element.id }
+            : applied.ignored && op.kind === "comment_upsert"
+              ? { kind: "comment_delete", id: op.comment.id }
+              : applied.op;
+        const effectiveClientId = applied.ignored ? "__server__" : clientId;
+        const inserted = await db.get<DbRow>(
+          "INSERT INTO board_ops (board_id, client_id, op, created_at) VALUES (?, ?, ?, ?) RETURNING seq",
+          [boardId, effectiveClientId, JSON.stringify(effectiveOp), now]
+        );
+        if (!inserted) throw new Error("Impossibile registrare l'operazione");
+        appliedEvents.push({
+          seq: Number(inserted.seq),
+          clientId: effectiveClientId,
+          op: effectiveOp,
+        });
+      }
+      await db.run("UPDATE boards SET updated_at = ? WHERE id = ?", [now, boardId]);
+      return appliedEvents;
+    });
+
+    return { status: "ok", events };
   } catch (error) {
-    db.exec("ROLLBACK");
     if (error instanceof ForbiddenOpError) return { status: "forbidden" };
+    if (error instanceof BoardNotFoundError) return { status: "not-found" };
     throw error;
   }
-
-  return { status: "ok", events };
 }
 
 /**
@@ -784,14 +788,18 @@ export function applyBoardOps(
  * `limit` evita di caricare in memoria un op log arbitrariamente lungo:
  * quando viene passato, il chiamante riceve al massimo quel numero di righe.
  */
-export function listBoardOps(boardId: string, since: number, limit?: number): BoardEvent[] {
-  const db = getDb();
-  const query = "SELECT seq, client_id, op FROM board_ops WHERE board_id = ? AND seq > ? ORDER BY seq ASC";
-  const rows = (
-    typeof limit === "number"
-      ? db.prepare(`${query} LIMIT ?`).all(boardId, since, limit)
-      : db.prepare(query).all(boardId, since)
-  ) as Row[];
+export async function listBoardOps(
+  boardId: string,
+  since: number,
+  limit?: number
+): Promise<BoardEvent[]> {
+  const db = await getDbDriver();
+  const query =
+    "SELECT seq, client_id, op FROM board_ops WHERE board_id = ? AND seq > ? ORDER BY seq ASC";
+  const rows = await db.all<DbRow>(
+    typeof limit === "number" ? `${query} LIMIT ?` : query,
+    typeof limit === "number" ? [boardId, since, limit] : [boardId, since]
+  );
 
   const events: BoardEvent[] = [];
   for (const row of rows) {
@@ -820,39 +828,86 @@ export interface GuestIdentity {
  * il browser conserva il token e lo presenta per poter modificare i propri
  * elementi. L'id non è un nome e non viene mostrato agli altri utenti.
  */
-export function createGuest(): GuestIdentity {
+export async function createGuest(): Promise<GuestIdentity> {
   const id = nanoid();
   const token = createSessionToken();
-  getDb()
-    .prepare("INSERT INTO guests (id, token_hash, created_at) VALUES (?, ?, ?)")
-    .run(id, hashSessionToken(token), Date.now());
+  const db = await getDbDriver();
+  await db.run("INSERT INTO guests (id, token_hash, created_at) VALUES (?, ?, ?)", [
+    id,
+    hashSessionToken(token),
+    Date.now(),
+  ]);
   return { id, token };
 }
 
 /** Restituisce l'id dell'ospite se il token corrisponde, altrimenti `null`. */
-export function guestIdForToken(token: string): string | null {
+export async function guestIdForToken(token: string): Promise<string | null> {
   if (!token) return null;
-  const row = getDb()
-    .prepare("SELECT id FROM guests WHERE token_hash = ?")
-    .get(hashSessionToken(token)) as Row | undefined;
+  const db = await getDbDriver();
+  const row = await db.get<DbRow>("SELECT id FROM guests WHERE token_hash = ?", [
+    hashSessionToken(token),
+  ]);
   return row ? String(row.id) : null;
+}
+
+/* ------------------------------- uploads ------------------------------ */
+
+export interface StoredUpload {
+  data: Uint8Array;
+  contentType: string;
+}
+
+/** Salva (o conferma) un'immagine nel database; l'id include l'estensione. */
+export async function saveUpload(
+  id: string,
+  contentType: string,
+  data: Uint8Array
+): Promise<void> {
+  const db = await getDbDriver();
+  await db.run(
+    `INSERT INTO uploads (id, content_type, data, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (id) DO NOTHING`,
+    [id, contentType, data, Date.now()]
+  );
+}
+
+/** Legge un'immagine salvata nel database. */
+export async function getUpload(id: string): Promise<StoredUpload | null> {
+  const db = await getDbDriver();
+  const row = await db.get<DbRow>("SELECT content_type, data FROM uploads WHERE id = ?", [id]);
+  if (!row) return null;
+
+  const raw = row.data;
+  let data: Uint8Array;
+  if (raw instanceof Uint8Array) {
+    data = raw;
+  } else if (raw instanceof ArrayBuffer) {
+    data = new Uint8Array(raw);
+  } else if (ArrayBuffer.isView(raw)) {
+    data = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  } else {
+    return null;
+  }
+
+  return { data, contentType: String(row.content_type) };
 }
 
 /* ------------------------------ sessions ------------------------------ */
 
 const SESSION_COLORS = ["#2563eb", "#16a34a", "#db2777", "#ea580c", "#7c3aed", "#0891b2"];
 
-export function createSession(boardId: string, name: string, avatar = ""): CreatedSession {
-  const db = getDb();
+export async function createSession(boardId: string, name: string, avatar = ""): Promise<CreatedSession> {
+  const db = await getDbDriver();
   const id = nanoid();
   const token = createSessionToken();
   const now = Date.now();
   const color = SESSION_COLORS[Math.floor(Math.random() * SESSION_COLORS.length)];
   const finalName = name.trim();
 
-  db.prepare(
-    "INSERT INTO sessions (id, board_id, name, avatar, color, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-  ).run(id, boardId, finalName, avatar, color, hashSessionToken(token), now, now);
+  await db.run(
+    "INSERT INTO sessions (id, board_id, name, avatar, color, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, boardId, finalName, avatar, color, hashSessionToken(token), now, now]
+  );
 
   return {
     session: { id, boardId, name: finalName, avatar, color, lastSeenAt: now },
@@ -864,72 +919,85 @@ export function createSession(boardId: string, name: string, avatar = ""): Creat
  * Aggiorna una sessione solo se il token corrisponde a quello consegnato alla
  * creazione. Id e token mancanti o non validi restituiscono `null`.
  */
-export function touchSession(
+export async function touchSession(
   id: string,
   token: string,
   updates: { name?: string; avatar?: string } = {}
-): SessionInfo | null {
-  const db = getDb();
-  const owned = db.prepare("SELECT token_hash FROM sessions WHERE id = ?").get(id) as Row | undefined;
-  if (!owned || !sessionTokenMatches(String(owned.token_hash), token)) return null;
+): Promise<SessionInfo | null> {
+  const driver = await getDbDriver();
 
-  const now = Date.now();
+  return driver.transaction(async (db) => {
+    const owned = await db.get<DbRow>("SELECT token_hash FROM sessions WHERE id = ?", [id]);
+    if (!owned || !sessionTokenMatches(String(owned.token_hash), token)) return null;
 
-  const sets = ["last_seen_at = ?"];
-  const values: (string | number)[] = [now];
-  if (updates.name !== undefined) {
-    sets.push("name = ?");
-    values.push(updates.name);
-  }
-  if (updates.avatar !== undefined) {
-    sets.push("avatar = ?");
-    values.push(updates.avatar);
-  }
-  values.push(id);
+    const now = Date.now();
 
-  const result = db.prepare(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`).run(...values);
-  if (Number(result.changes) === 0) return null;
+    const sets = ["last_seen_at = ?"];
+    const values: SqlParam[] = [now];
+    if (updates.name !== undefined) {
+      sets.push("name = ?");
+      values.push(updates.name);
+    }
+    if (updates.avatar !== undefined) {
+      sets.push("avatar = ?");
+      values.push(updates.avatar);
+    }
+    values.push(id);
 
-  const row = db
-    .prepare("SELECT id, board_id, name, avatar, color, last_seen_at FROM sessions WHERE id = ?")
-    .get(id) as Row;
-  return {
-    id: String(row.id),
-    boardId: String(row.board_id),
-    name: String(row.name),
-    avatar: String(row.avatar),
-    color: String(row.color),
-    lastSeenAt: Number(row.last_seen_at),
-  };
+    const result = await db.run(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`, values);
+    if (result.changes === 0) return null;
+
+    const row = await db.get<DbRow>(
+      "SELECT id, board_id, name, avatar, color, last_seen_at FROM sessions WHERE id = ?",
+      [id]
+    );
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      boardId: String(row.board_id),
+      name: String(row.name),
+      avatar: String(row.avatar),
+      color: String(row.color),
+      lastSeenAt: Number(row.last_seen_at),
+    };
+  });
 }
 
-export function listActiveSessions(boardId: string, ttlMs = 60_000): SessionInfo[] {
-  const db = getDb();
+export async function listActiveSessions(boardId: string, ttlMs = 60_000): Promise<SessionInfo[]> {
+  const driver = await getDbDriver();
   const threshold = Date.now() - ttlMs;
-  db.prepare("DELETE FROM sessions WHERE board_id = ? AND last_seen_at < ?").run(boardId, threshold);
 
-  const rows = db
-    .prepare(
-      "SELECT id, board_id, name, avatar, color, last_seen_at FROM sessions WHERE board_id = ? ORDER BY created_at ASC"
-    )
-    .all(boardId) as Row[];
+  return driver.transaction(async (db) => {
+    await db.run("DELETE FROM sessions WHERE board_id = ? AND last_seen_at < ?", [
+      boardId,
+      threshold,
+    ]);
 
-  return rows.map((r) => ({
-    id: String(r.id),
-    boardId: String(r.board_id),
-    name: String(r.name),
-    avatar: String(r.avatar),
-    color: String(r.color),
-    lastSeenAt: Number(r.last_seen_at),
-  }));
+    const rows = await db.all<DbRow>(
+      "SELECT id, board_id, name, avatar, color, last_seen_at FROM sessions WHERE board_id = ? ORDER BY created_at ASC",
+      [boardId]
+    );
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      boardId: String(r.board_id),
+      name: String(r.name),
+      avatar: String(r.avatar),
+      color: String(r.color),
+      lastSeenAt: Number(r.last_seen_at),
+    }));
+  });
 }
 
 /** Elimina una sessione solo se il token corrisponde a quello del proprietario. */
-export function deleteSession(id: string, token: string): boolean {
-  const db = getDb();
-  const owned = db.prepare("SELECT token_hash FROM sessions WHERE id = ?").get(id) as Row | undefined;
-  if (!owned || !sessionTokenMatches(String(owned.token_hash), token)) return false;
+export async function deleteSession(id: string, token: string): Promise<boolean> {
+  const driver = await getDbDriver();
 
-  const result = db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
-  return Number(result.changes) > 0;
+  return driver.transaction(async (db) => {
+    const owned = await db.get<DbRow>("SELECT token_hash FROM sessions WHERE id = ?", [id]);
+    if (!owned || !sessionTokenMatches(String(owned.token_hash), token)) return false;
+
+    const result = await db.run("DELETE FROM sessions WHERE id = ?", [id]);
+    return result.changes > 0;
+  });
 }

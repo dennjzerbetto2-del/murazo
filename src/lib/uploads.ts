@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { nanoid } from "nanoid";
+import { getUpload, saveUpload } from "@/lib/db";
 
-const UPLOAD_DIR =
+// Cartella legacy: le nuove immagini stanno nel database, ma i file già su
+// disco vengono ancora letti e migrati nel database alla prima richiesta.
+const LEGACY_UPLOAD_DIR =
   process.env.MURAZO_UPLOADS_DIR ??
   path.join(process.cwd(), "data", "uploads");
 
@@ -67,31 +70,45 @@ export async function readRequestBodyWithLimit(
   return Buffer.concat(chunks, total);
 }
 
-/** Salva un'immagine su disco e restituisce l'URL pubblico. */
-export function saveImageUpload(data: Buffer, contentType: string): string | null {
+/** Salva un'immagine nel database e restituisce l'URL pubblico. */
+export async function saveImageUpload(data: Buffer, contentType: string): Promise<string | null> {
   const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   const ext = EXT_BY_MIME[mime];
   if (!ext) return null;
   if (data.byteLength === 0 || data.byteLength > MAX_UPLOAD_BYTES) return null;
 
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   const id = `${nanoid()}.${ext}`;
-  fs.writeFileSync(path.join(/* turbopackIgnore: true */ UPLOAD_DIR, id), data);
+  await saveUpload(id, mime, data);
   return `/api/uploads/${id}`;
 }
 
-/** Legge un'immagine salvata, proteggendosi da path traversal. */
-export function readImageUpload(id: string): { data: Buffer; contentType: string } | null {
+/**
+ * Legge un'immagine dal database. Per compatibilità con le board esistenti,
+ * se non è nel database prova a leggerla dalla vecchia cartella su disco e la
+ * migra nel database.
+ */
+export async function readImageUpload(
+  id: string
+): Promise<{ data: Buffer; contentType: string } | null> {
   if (!SAFE_ID.test(id)) return null;
+
+  const stored = await getUpload(id);
+  if (stored) {
+    return { data: Buffer.from(stored.data), contentType: stored.contentType };
+  }
 
   const ext = path.extname(id).slice(1).toLowerCase();
   const contentType = MIME_BY_EXT[ext];
   if (!contentType) return null;
 
+  let data: Buffer;
   try {
-    const data = fs.readFileSync(path.join(/* turbopackIgnore: true */ UPLOAD_DIR, id));
-    return { data, contentType };
+    data = fs.readFileSync(path.join(/* turbopackIgnore: true */ LEGACY_UPLOAD_DIR, id));
   } catch {
     return null;
   }
+
+  // la migrazione è opportunistica: se fallisce l'immagine resta leggibile
+  await saveUpload(id, contentType, data).catch(() => {});
+  return { data, contentType };
 }

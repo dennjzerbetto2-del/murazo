@@ -4,12 +4,12 @@ import { adminOnlyRejection } from "@/lib/board-auth";
 import { boardExists, createBoard, createBoardFromTemplate, getBoard, listBoards } from "@/lib/db";
 
 export async function GET(request: Request) {
-  const forbidden = adminOnlyRejection(request);
+  const forbidden = await adminOnlyRejection(request);
   if (forbidden) return forbidden;
 
   // riferimento esplicito alla request: la risposta è sempre dinamica
   void new URL(request.url);
-  return Response.json({ boards: listBoards() });
+  return Response.json({ boards: await listBoards() });
 }
 
 export async function POST(request: Request) {
@@ -18,7 +18,7 @@ export async function POST(request: Request) {
   const invalidType = jsonContentTypeRejection(request);
   if (invalidType) return invalidType;
 
-  const forbidden = adminOnlyRejection(request);
+  const forbidden = await adminOnlyRejection(request);
   if (forbidden) return forbidden;
 
   const body = await request.json().catch(() => ({}));
@@ -29,16 +29,20 @@ export async function POST(request: Request) {
       ? body.title.trim()
       : "Board senza titolo";
 
-  if (boardExists(id)) {
-    return Response.json(getBoard(id));
+  if (await boardExists(id)) {
+    return Response.json(await getBoard(id));
   }
 
   const templateId = typeof body?.templateId === "string" ? body.templateId.trim() : "";
   if (templateId) {
-    const board = createBoardFromTemplate(templateId, typeof body.title === "string" ? body.title : undefined, id);
+    const board = await createBoardFromTemplate(
+      templateId,
+      typeof body.title === "string" ? body.title : undefined,
+      id
+    );
     if (!board) return Response.json({ error: "Template non trovato" }, { status: 404 });
     return Response.json(board, { status: 201 });
   }
 
-  return Response.json(createBoard(title, id), { status: 201 });
+  return Response.json(await createBoard(title, id), { status: 201 });
 }

@@ -18,9 +18,9 @@ export async function POST(request: Request) {
   const id = typeof body?.id === "string" ? body.id.trim() : "";
   const token = typeof body?.token === "string" ? body.token : "";
 
-  if (id && token && guestIdForToken(token) === id) {
+  if (id && token && (await guestIdForToken(token)) === id) {
     return Response.json({ id, token });
   }
 
-  return Response.json(createGuest(), { status: 201 });
+  return Response.json(await createGuest(), { status: 201 });
 }

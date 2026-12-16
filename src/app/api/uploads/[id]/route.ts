@@ -3,10 +3,10 @@ import { readImageUpload } from "@/lib/uploads";
 type Ctx = { params: Promise<{ id: string }> };
 
 export async function GET(request: Request, { params }: Ctx) {
-  // la risposta dipende solo dal file su disco, mai dalla request
+  // la risposta dipende solo dall'immagine nel database, mai dalla request
   void new URL(request.url);
   const { id } = await params;
-  const file = readImageUpload(id);
+  const file = await readImageUpload(id);
   if (!file) {
     return Response.json({ error: "Immagine non trovata" }, { status: 404 });
   }

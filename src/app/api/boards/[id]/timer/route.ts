@@ -1,7 +1,7 @@
 import { nanoid } from "nanoid";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { boardPrincipalFromRequest } from "@/lib/board-auth";
-import { applyBoardOps } from "@/lib/db";
+import { applyBoardOps, type ApplyBoardOpsResult } from "@/lib/db";
 import { publishBoardEvent } from "@/lib/board-events";
 import type { BoardPrincipal } from "@/lib/ownership";
 import type { BoardTimer } from "@/types";
@@ -17,8 +17,8 @@ const TIMER_CLIENT_ID = "__timer__";
  * del server: `endsAt` è un istante assoluto, quindi tutti i client possono
  * calcolare il tempo rimanente senza sincronizzare i singoli tick.
  */
-function adminPrincipal(request: Request): BoardPrincipal | Response {
-  const principal = boardPrincipalFromRequest(request);
+async function adminPrincipal(request: Request): Promise<BoardPrincipal | Response> {
+  const principal = await boardPrincipalFromRequest(request);
   if (!principal) {
     return Response.json({ error: "Autenticazione amministratore richiesta" }, { status: 401 });
   }
@@ -31,7 +31,7 @@ function adminPrincipal(request: Request): BoardPrincipal | Response {
   return principal;
 }
 
-function resultRejection(result: ReturnType<typeof applyBoardOps>): Response | null {
+function resultRejection(result: ApplyBoardOpsResult): Response | null {
   if (result.status === "not-found") {
     return Response.json({ error: "Board non trovata" }, { status: 404 });
   }
@@ -50,7 +50,7 @@ export async function POST(request: Request, { params }: Ctx) {
   const invalidType = jsonContentTypeRejection(request);
   if (invalidType) return invalidType;
 
-  const principal = adminPrincipal(request);
+  const principal = await adminPrincipal(request);
   if (principal instanceof Response) return principal;
 
   const body = await request.json().catch(() => null);
@@ -78,7 +78,7 @@ export async function POST(request: Request, { params }: Ctx) {
     hideTexts,
   };
 
-  const result = applyBoardOps(id, TIMER_CLIENT_ID, [{ kind: "timer", timer }], principal);
+  const result = await applyBoardOps(id, TIMER_CLIENT_ID, [{ kind: "timer", timer }], principal);
   const rejection = resultRejection(result);
   if (rejection) return rejection;
 
@@ -93,11 +93,11 @@ export async function DELETE(request: Request, { params }: Ctx) {
   const csrf = crossOriginRejection(request);
   if (csrf) return csrf;
 
-  const principal = adminPrincipal(request);
+  const principal = await adminPrincipal(request);
   if (principal instanceof Response) return principal;
 
   const { id } = await params;
-  const result = applyBoardOps(id, TIMER_CLIENT_ID, [{ kind: "timer", timer: null }], principal);
+  const result = await applyBoardOps(id, TIMER_CLIENT_ID, [{ kind: "timer", timer: null }], principal);
   const rejection = resultRejection(result);
   if (rejection) return rejection;
 

@@ -54,7 +54,7 @@ export async function POST(request: Request, { params }: Ctx) {
   const invalidType = jsonContentTypeRejection(request);
   if (invalidType) return invalidType;
 
-  const principal = boardPrincipalFromRequest(request);
+  const principal = await boardPrincipalFromRequest(request);
   if (!principal) {
     return Response.json(
       { error: "Serve un'identità ospite o amministratore per modificare la board" },
@@ -82,7 +82,7 @@ export async function POST(request: Request, { params }: Ctx) {
     return Response.json({ error: "Operazione non valida" }, { status: 400 });
   }
 
-  const result = applyBoardOps(id, clientId, ops, principal);
+  const result = await applyBoardOps(id, clientId, ops, principal);
   if (result.status === "not-found") {
     return Response.json({ error: "Board non trovata" }, { status: 404 });
   }
