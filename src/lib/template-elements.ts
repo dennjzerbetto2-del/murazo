@@ -2,6 +2,7 @@ import { nanoid } from "nanoid";
 import type { CanvasElement, Point } from "@/types";
 import { withSafeImageSource } from "@/lib/image-source";
 import { lineEndpoints } from "@/lib/line-geometry";
+import { drawingBounds } from "@/lib/drawing";
 
 export interface ElementsBounds {
   minX: number;
@@ -43,6 +44,12 @@ export function elementsBounds(elements: CanvasElement[]): ElementsBounds {
       } else {
         include(el.x, el.y);
       }
+    } else if (el.type === "drawing") {
+      const bounds = drawingBounds(el);
+      if (bounds) {
+        include(bounds.minX, bounds.minY);
+        include(bounds.maxX, bounds.maxY);
+      }
     } else {
       include(el.x, el.y);
       include(el.x + el.width, el.y + el.height);
@@ -76,6 +83,15 @@ function translateElement(
       endId,
       startAnchor: startId ? el.startAnchor : undefined,
       endAnchor: endId ? el.endAnchor : undefined,
+    };
+  }
+
+  if (el.type === "drawing") {
+    const points = Array.isArray(el.points) ? el.points : [];
+    return {
+      ...el,
+      id,
+      points: points.map((value, index) => value + (index % 2 === 0 ? dx : dy)),
     };
   }
 

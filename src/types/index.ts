@@ -1,4 +1,4 @@
-export type ElementType = "sticky" | "rect" | "ellipse" | "line" | "frame" | "image" | "text";
+export type ElementType = "sticky" | "rect" | "ellipse" | "line" | "frame" | "image" | "text" | "drawing";
 
 export interface Point {
   x: number;
@@ -60,6 +60,19 @@ export interface LineElement extends BaseElement {
   arrowEnd?: boolean;
 }
 
+export type DrawingMode = "pen" | "marker" | "highlighter";
+
+/** Tratto libero (penna, marker o evidenziatore) in coordinate mondo. */
+export interface DrawingElement extends BaseElement {
+  type: "drawing";
+  points: number[]; // [x1,y1,x2,y2,...]
+  stroke: string;
+  strokeWidth: number;
+  /** Opacità complessiva del tratto (l'evidenziatore è semitrasparente). */
+  opacity: number;
+  mode: DrawingMode;
+}
+
 export interface FrameElement extends BaseElement {
   type: "frame";
   width: number;
@@ -98,7 +111,8 @@ export type CanvasElement =
   | LineElement
   | FrameElement
   | ImageElement
-  | TextElement;
+  | TextElement
+  | DrawingElement;
 
 export interface BoardState {
   elements: Record<string, CanvasElement>;

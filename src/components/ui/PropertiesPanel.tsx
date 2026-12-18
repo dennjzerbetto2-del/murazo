@@ -8,6 +8,7 @@ import { isOwnedByViewer } from "@/lib/ownership";
 import { isElementRedacted } from "@/lib/timer";
 import { useTimerNow } from "@/lib/use-timer-now";
 import { lineAngleDeg, lineEndpoints, lineLength } from "@/lib/line-geometry";
+import { DRAWING_COLORS } from "@/lib/drawing";
 import EmojiPicker from "@/components/ui/EmojiPicker";
 import { isEmojiOnlyText } from "@/lib/emojis";
 import type {
@@ -17,6 +18,7 @@ import type {
   FrameElement,
   ImageElement,
   TextElement,
+  DrawingElement,
 } from "@/types";
 import {
   AlignCenter,
@@ -417,6 +419,74 @@ export default function PropertiesPanel() {
         <div className="flex gap-1">
           <button type="button" onClick={() => bringForward(img.id)} className="flex-1 px-2 py-1 text-xs rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center gap-1 text-neutral-700"><ChevronUp size={14} /> Avanti</button>
           <button type="button" onClick={() => sendBackward(img.id)} className="flex-1 px-2 py-1 text-xs rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center gap-1 text-neutral-700"><ChevronDown size={14} /> Indietro</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (el.type === "drawing") {
+    const d = el as DrawingElement;
+    const modeLabel =
+      d.mode === "marker" ? "Marker" : d.mode === "highlighter" ? "Evidenziatore" : "Penna";
+    const opacity = typeof d.opacity === "number" ? d.opacity : 1;
+    return (
+      <div className="absolute top-4 right-4 z-50 bg-white rounded-xl shadow-lg border border-neutral-200 p-3 flex flex-col gap-2 w-56">
+        <div className="text-sm font-medium text-neutral-700">Disegno · {modeLabel}</div>
+        <div className="text-xs text-neutral-500">Colore</div>
+        <div className="flex flex-wrap gap-1.5">
+          {DRAWING_COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => updateElement(d.id, { stroke: c })}
+              className={`w-7 h-7 rounded-md border cursor-pointer ${
+                d.stroke === c
+                  ? "border-neutral-900 ring-2 ring-neutral-900/10"
+                  : "border-neutral-200 hover:border-neutral-400"
+              }`}
+              style={{ backgroundColor: c }}
+              title={c}
+            />
+          ))}
+        </div>
+        <div className="text-xs text-neutral-500 mt-1">Spessore</div>
+        <div className="flex items-center gap-2">
+          <input
+            type="range"
+            min={1}
+            max={60}
+            step={1}
+            value={Math.round(d.strokeWidth)}
+            onChange={(e) => updateElement(d.id, { strokeWidth: Number(e.target.value) })}
+            className="flex-1 accent-neutral-900"
+          />
+          <span className="w-10 text-right text-xs text-neutral-600">
+            {Math.round(d.strokeWidth)} px
+          </span>
+        </div>
+        <div className="text-xs text-neutral-500 mt-1">Opacità</div>
+        <div className="flex items-center gap-2">
+          <input
+            type="range"
+            min={0.1}
+            max={1}
+            step={0.05}
+            value={opacity}
+            onChange={(e) => updateElement(d.id, { opacity: Number(e.target.value) })}
+            className="flex-1 accent-neutral-900"
+          />
+          <span className="w-10 text-right text-xs text-neutral-600">
+            {Math.round(opacity * 100)}%
+          </span>
+        </div>
+        <div className="text-xs text-neutral-500 mt-1">Livello</div>
+        <div className="flex gap-1">
+          <button type="button" onClick={() => bringToFront(d.id)} className="flex-1 px-2 py-1 text-xs rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center gap-1 text-neutral-700"><ArrowUpToLine size={14} /> Primo piano</button>
+          <button type="button" onClick={() => sendToBack(d.id)} className="flex-1 px-2 py-1 text-xs rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center gap-1 text-neutral-700"><ArrowDownToLine size={14} /> Fondo</button>
+        </div>
+        <div className="flex gap-1">
+          <button type="button" onClick={() => bringForward(d.id)} className="flex-1 px-2 py-1 text-xs rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center gap-1 text-neutral-700"><ChevronUp size={14} /> Avanti</button>
+          <button type="button" onClick={() => sendBackward(d.id)} className="flex-1 px-2 py-1 text-xs rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center gap-1 text-neutral-700"><ChevronDown size={14} /> Indietro</button>
         </div>
       </div>
     );

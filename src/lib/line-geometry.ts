@@ -1,4 +1,5 @@
 import type { CanvasElement, LineElement, Point } from "@/types";
+import { drawingBounds } from "@/lib/drawing";
 
 /**
  * Coordinate della linea, con fallback per dati storici privi di `points`:
@@ -16,6 +17,16 @@ export function shapeCenter(el: CanvasElement): Point {
     const [x0, y0, x1, y1] = linePoints(el);
     return { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
   }
+  if (el.type === "drawing") {
+    const bounds = drawingBounds(el);
+    if (bounds) {
+      return {
+        x: (bounds.minX + bounds.maxX) / 2,
+        y: (bounds.minY + bounds.maxY) / 2,
+      };
+    }
+    return { x: el.x, y: el.y };
+  }
   return { x: el.x + el.width / 2, y: el.y + el.height / 2 };
 }
 
@@ -29,6 +40,8 @@ export function borderPoint(el: CanvasElement, toward: Point): Point {
   const dx = toward.x - c.x;
   const dy = toward.y - c.y;
   if (dx === 0 && dy === 0) return c;
+
+  if (el.type === "drawing") return c;
 
   if (el.type === "ellipse") {
     const a = el.width / 2;

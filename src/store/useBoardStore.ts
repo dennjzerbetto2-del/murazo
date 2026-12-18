@@ -25,7 +25,7 @@ interface BoardStore {
   order: string[];
   selectedIds: string[];
   viewport: { x: number; y: number; scale: number };
-  tool: "select" | "sticky" | "text" | "rect" | "ellipse" | "circle" | "line" | "frame" | "comment";
+  tool: "select" | "sticky" | "text" | "rect" | "ellipse" | "circle" | "line" | "frame" | "comment" | "draw";
   /** Colore scelto per la prossima nota adesiva (mostrato nell'anteprima). */
   pendingStickyColor: string;
 
@@ -66,6 +66,11 @@ interface BoardStore {
   applyRemoteElement: (el: CanvasElement) => void;
   /** Applica una cancellazione remota, scollegando le linee collegate. */
   applyRemoteDelete: (id: string) => void;
+  /**
+   * Applica modifiche locali già autorizzate (undo/redo del disegno):
+   * `null` elimina l'elemento, un elemento lo inserisce o lo sostituisce.
+   */
+  applyLocalElements: (changes: Record<string, CanvasElement | null>) => void;
   applyRemoteOrder: (order: string[]) => void;
   applyRemoteTitle: (title: string) => void;
   applyRemoteTimer: (timer: BoardTimer | null) => void;
@@ -284,6 +289,34 @@ export const useBoardStore = create<BoardStore>((set) => ({
 
   applyRemoteDelete: (id) =>
     set((state) => (state.elements[id] ? removeWithDetach(state, id) : state)),
+
+  applyLocalElements: (changes) =>
+    set((state) => {
+      const elements = { ...state.elements };
+      let order = state.order;
+      let changed = false;
+
+      for (const [id, el] of Object.entries(changes)) {
+        if (el === null) {
+          if (elements[id]) {
+            delete elements[id];
+            order = order.filter((oid) => oid !== id);
+            changed = true;
+          }
+        } else {
+          elements[id] = el;
+          if (!order.includes(id)) order = [...order, id];
+          changed = true;
+        }
+      }
+
+      if (!changed) return state;
+      return {
+        elements,
+        order,
+        selectedIds: state.selectedIds.filter((id) => Boolean(elements[id])),
+      };
+    }),
 
   applyRemoteOrder: (order) =>
     set((state) => {

@@ -70,6 +70,7 @@ const ELEMENT_TYPES = new Set([
   "frame",
   "image",
   "text",
+  "drawing",
 ]);
 
 const BOARD_ID_MAX = 128;
@@ -269,6 +270,12 @@ const ELEMENT_DEFAULTS: Record<string, Record<string, unknown>> = {
     height: 150,
     alt: "",
   },
+  drawing: {
+    stroke: "#1f2937",
+    strokeWidth: 2,
+    opacity: 1,
+    mode: "pen",
+  },
 };
 
 function isPositiveFinite(value: unknown): value is number {
@@ -287,7 +294,7 @@ function prepareElement(raw: unknown): CanvasElement {
   const type = raw.type;
   if (typeof type !== "string" || !ELEMENT_TYPES.has(type)) {
     throw new ToolError(
-      'Parametro "element.type" non valido: usa sticky, rect, ellipse, line, frame, image o text'
+      'Parametro "element.type" non valido: usa sticky, rect, ellipse, line, frame, image, text o drawing'
     );
   }
 
@@ -311,7 +318,7 @@ function prepareElement(raw: unknown): CanvasElement {
   delete merged.ownerId;
   delete merged.selected;
 
-  if (type !== "line") {
+  if (type !== "line" && type !== "drawing") {
     if (!isPositiveFinite(merged.width) || !isPositiveFinite(merged.height)) {
       throw new ToolError(
         'Per questo tipo di elemento "width" e "height" devono essere numeri positivi'
@@ -333,15 +340,18 @@ function prepareElement(raw: unknown): CanvasElement {
       throw new ToolError('"fontSize" deve essere un numero positivo');
     }
   }
-  if (type === "line") {
+  if (type === "line" || type === "drawing") {
+    const minPoints = type === "line" ? 4 : 2;
     if (
       !Array.isArray(merged.points) ||
-      merged.points.length < 4 ||
+      merged.points.length < minPoints ||
       merged.points.length % 2 !== 0 ||
       !merged.points.every((point) => typeof point === "number" && Number.isFinite(point))
     ) {
       throw new ToolError(
-        'Per una linea "points" deve essere una lista di numeri [x1,y1,x2,y2,...] con almeno 4 valori'
+        type === "line"
+          ? 'Per una linea "points" deve essere una lista di numeri [x1,y1,x2,y2,...] con almeno 4 valori'
+          : 'Per un disegno "points" deve essere una lista di numeri [x1,y1,x2,y2,...] con almeno 2 valori'
       );
     }
   }
@@ -418,7 +428,7 @@ const elementSchema = {
     },
     type: {
       type: "string",
-      enum: ["sticky", "rect", "ellipse", "line", "frame", "image", "text"],
+      enum: ["sticky", "rect", "ellipse", "line", "frame", "image", "text", "drawing"],
     },
     x: { type: "number" },
     y: { type: "number" },
@@ -429,6 +439,8 @@ const elementSchema = {
     fill: { type: "string" },
     stroke: { type: "string" },
     strokeWidth: { type: "number" },
+    opacity: { type: "number" },
+    mode: { type: "string", enum: ["pen", "marker", "highlighter"] },
     label: { type: "string" },
     emoji: { type: "string" },
     fontSize: { type: "number" },
@@ -441,7 +453,7 @@ const elementSchema = {
     points: {
       type: "array",
       items: { type: "number" },
-      description: "Solo line: [x1,y1,x2,y2,...] con almeno due punti",
+      description: "Solo line e drawing: [x1,y1,x2,y2,...]; almeno 4 valori per line, 2 per drawing",
     },
     style: { type: "string", enum: ["solid", "dashed", "dotted"] },
     arrowStart: { type: "boolean" },
