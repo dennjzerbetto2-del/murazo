@@ -2,8 +2,10 @@
 
 import { isSafeImageSource } from "@/lib/image-source";
 import { lineEndpoints } from "@/lib/line-geometry";
+import { drawingBounds, drawingPoints } from "@/lib/drawing";
 import type {
   CanvasElement,
+  DrawingElement,
   FrameElement,
   ImageElement,
   LineElement,
@@ -237,6 +239,20 @@ function elementBounds(el: CanvasElement, elements: Record<string, CanvasElement
     };
   }
 
+  if (el.type === "drawing") {
+    const bounds = drawingBounds(el);
+    if (!bounds) {
+      return { minX: el.x, minY: el.y, maxX: el.x, maxY: el.y };
+    }
+    const half = (Number.isFinite(el.strokeWidth) ? Math.max(0, el.strokeWidth) : 2) / 2;
+    return {
+      minX: bounds.minX - half,
+      minY: bounds.minY - half,
+      maxX: bounds.maxX + half,
+      maxY: bounds.maxY + half,
+    };
+  }
+
   let minY = el.y;
   const minX = el.x;
   let maxX = el.x + el.width;
@@ -413,6 +429,25 @@ function renderElement(
     const startArrow = l.arrowStart ? renderArrow(p0, angle + Math.PI, l.stroke, l.strokeWidth) : "";
 
     return `<g>${body}${startArrow}${endArrow}</g>`;
+  }
+
+  if (el.type === "drawing") {
+    const d = el as DrawingElement;
+    const points = drawingPoints(d);
+    if (points.length < 2) return "";
+    const width = Number.isFinite(d.strokeWidth) && d.strokeWidth > 0 ? d.strokeWidth : 2;
+    const opacity = Number.isFinite(d.opacity) ? Math.max(0, Math.min(1, d.opacity)) : 1;
+    const blend = d.mode === "highlighter" ? ' style="mix-blend-mode:multiply"' : "";
+
+    if (points.length === 2) {
+      return `<g><circle cx="${fmt(points[0])}" cy="${fmt(points[1])}" r="${fmt(width / 2)}" ${paint("fill", d.stroke)} opacity="${fmt(opacity)}"${blend}/></g>`;
+    }
+
+    const pairs: string[] = [];
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      pairs.push(`${fmt(points[i])},${fmt(points[i + 1])}`);
+    }
+    return `<g><polyline points="${pairs.join(" ")}" fill="none" ${paint("stroke", d.stroke)} stroke-width="${fmt(width)}" stroke-linecap="round" stroke-linejoin="round" opacity="${fmt(opacity)}"${blend}/></g>`;
   }
 
   return "";

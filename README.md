@@ -13,6 +13,7 @@ Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, R
 - **Commenti**: thread ancorati alla board con risposte, menzioni `@`, risoluzione, eliminazione da parte dell'autore o dell'admin e sincronizzazione in tempo reale.
 - **Testo formattato**: dimensione, grassetto, corsivo, sottolineato, colore e allineamento.
 - **Linee e connettori** con stile pieno/tratteggiato/punteggiato, frecce e aggancio alle forme.
+- **Disegno a mano libera**: penna, marker, evidenziatore e gomma con colore, spessore, opacità, annulla/ripristina e pulsante "Fine disegno".
 - **Frame** per raggruppare visivamente aree della board.
 - **Immagini**: upload, incolla dagli appunti (`Ctrl/Cmd + V`), copia negli appunti (`Ctrl/Cmd + C`), ridimensionamento e spostamento; i file sono salvati nel database.
 - **Presenza**: elenco delle sessioni attive sulla board con avatar e heartbeat.
@@ -192,6 +193,7 @@ src/
   components/
     canvas/CanvasBoard.tsx   # Stage Konva, strumenti, rendering elementi
     ui/Toolbar.tsx           # Selezione strumenti
+    ui/DrawingToolbar.tsx    # Strumenti di disegno (penna, marker, evidenziatore, gomma)
     ui/PropertiesPanel.tsx   # Proprietà dell'elemento selezionato
     ui/BoardHeader.tsx       # Titolo, stato salvataggio, sessioni
     ui/CommentsLayer.tsx     # Pin e popover dei commenti
@@ -209,12 +211,14 @@ src/
     ownership.ts             # Proprietà degli elementi e permessi
     element-clipboard.ts     # Appunti interni per copiare/incollare elementi
     line-geometry.ts         # Geometria condivisa di forme e linee
+    drawing.ts               # Stili e geometria dei tratti liberi (gomma inclusa)
     uploads.ts               # Upload immagini su database (con fallback legacy su disco)
     mcp/protocol.ts          # Tipi, errori JSON-RPC e costanti MCP
     mcp/server.ts            # Strumenti, risorse e dispatch del server MCP
     boards-client.ts         # Client API delle board
     images-client.ts         # Appunti e upload immagini
   store/useBoardStore.ts     # Stato Zustand della board
+  store/useDrawingStore.ts   # Strumenti e cronologia locale del disegno
   types/                     # Tipi degli elementi, delle API e della sync
 data/                        # SQLite e upload legacy (ignorata da Git)
 logo/logo.jpg                # Logo sorgente

@@ -1,10 +1,19 @@
 "use client";
 
 import { Fragment, useRef, useState, useEffect, useCallback } from "react";
+import { nanoid } from "nanoid";
 import { Stage, Layer, Rect, Ellipse, Circle, Line, Group, Text, Transformer, Image as KonvaImage } from "react-konva";
 import type Konva from "konva";
 import { useBoardStore, ELEMENT_DEFAULTS } from "@/store/useBoardStore";
+import { useDrawingStore } from "@/store/useDrawingStore";
 import { isSafeImageSource } from "@/lib/image-source";
+import {
+  eraserRadiusFor,
+  erasePoints,
+  drawingPoints,
+  strokeHitsCircle,
+  strokeStyleFor,
+} from "@/lib/drawing";
 import { copyImagesToClipboard, readImageDimensions, uploadImageFile } from "@/lib/images-client";
 import {
   ELEMENT_CLIPBOARD_MARKER,
@@ -17,7 +26,7 @@ import { isElementRedacted } from "@/lib/timer";
 import { instantiateTemplate } from "@/lib/template-elements";
 import { isEmojiOnlyText } from "@/lib/emojis";
 import { borderPoint, lineEndpoints, shapeCenter } from "@/lib/line-geometry";
-import type { CanvasElement, StickyElement, ShapeElement, LineElement, FrameElement, ImageElement, TextElement, LineStyle } from "@/types";
+import type { CanvasElement, StickyElement, ShapeElement, LineElement, FrameElement, ImageElement, TextElement, DrawingElement, DrawingMode, LineStyle } from "@/types";
 
 /** Tratto Konva in base allo stile scelto. */
 function dashFor(style?: LineStyle): number[] | undefined {
@@ -29,7 +38,7 @@ function dashFor(style?: LineStyle): number[] | undefined {
 type Pt = { x: number; y: number };
 
 function isBox(el: CanvasElement): el is StickyElement | ShapeElement | FrameElement | ImageElement | TextElement {
-  return el.type !== "line";
+  return el.type !== "line" && el.type !== "drawing";
 }
 
 /** Con `ctrl` attivo aggancia l'angolo ai multipli di 45°. */
@@ -383,6 +392,99 @@ function LineHandles({
   );
 }
 
+function DrawingNode({
+  el,
+  draggable,
+  onSelect,
+  onUpdate,
+}: {
+  el: DrawingElement;
+  draggable: boolean;
+  onSelect: () => void;
+  onUpdate: (updates: Partial<DrawingElement>) => void;
+}) {
+  const base = useRef<number[] | null>(null);
+  const points = drawingPoints(el);
+  if (points.length < 2) return null;
+
+  const strokeWidth = Number.isFinite(el.strokeWidth) && el.strokeWidth > 0 ? el.strokeWidth : 2;
+  const opacity = typeof el.opacity === "number" ? el.opacity : 1;
+  const blend = el.mode === "highlighter" ? "multiply" : undefined;
+
+  return (
+    <Group
+      id={el.id}
+      draggable={draggable}
+      onClick={(e) => {
+        e.cancelBubble = true;
+        onSelect();
+      }}
+      onDragStart={() => {
+        base.current = points;
+      }}
+      onDragMove={(e) => {
+        const node = e.target;
+        const dx = node.x();
+        const dy = node.y();
+        node.x(0);
+        node.y(0);
+        if (!base.current) return;
+        onUpdate({
+          points: base.current.map((value, index) =>
+            value + (index % 2 === 0 ? dx : dy)
+          ),
+        });
+      }}
+      onDragEnd={(e) => {
+        e.target.x(0);
+        e.target.y(0);
+        base.current = null;
+      }}
+    >
+      {points.length === 2 ? (
+        <>
+          <Circle
+            x={points[0]}
+            y={points[1]}
+            radius={Math.max(10, strokeWidth / 2 + 6)}
+            fill="transparent"
+          />
+          <Circle
+            x={points[0]}
+            y={points[1]}
+            radius={strokeWidth / 2}
+            fill={el.stroke}
+            opacity={opacity}
+            globalCompositeOperation={blend}
+            listening={false}
+          />
+        </>
+      ) : (
+        <>
+          {/* area di click più ampia */}
+          <Line
+            points={points}
+            stroke="transparent"
+            strokeWidth={Math.max(16, strokeWidth + 12)}
+            lineCap="round"
+            lineJoin="round"
+          />
+          <Line
+            points={points}
+            stroke={el.stroke}
+            strokeWidth={strokeWidth}
+            opacity={opacity}
+            lineCap="round"
+            lineJoin="round"
+            globalCompositeOperation={blend}
+            listening={false}
+          />
+        </>
+      )}
+    </Group>
+  );
+}
+
 function TextNode({
   el,
   draggable,
@@ -496,6 +598,21 @@ export default function CanvasBoard() {
   const previewRef = useRef<Konva.Group>(null);
   const previewShownRef = useRef(false);
   const dragBase = useRef<Record<string, number[]>>({});
+  type LiveStroke = {
+    points: number[];
+    mode: DrawingMode;
+    stroke: string;
+    strokeWidth: number;
+    opacity: number;
+  };
+  const drawingStrokeRef = useRef<LiveStroke | null>(null);
+  const eraserGestureRef = useRef<{
+    before: Record<string, CanvasElement | null>;
+    changed: boolean;
+    lastPoint: Pt | null;
+  } | null>(null);
+  const [liveStroke, setLiveStroke] = useState<LiveStroke | null>(null);
+  const [eraserPos, setEraserPos] = useState<Pt | null>(null);
 
   const {
     elements,
@@ -520,6 +637,8 @@ export default function CanvasBoard() {
     setCommentDraft,
     updateElement,
   } = useBoardStore();
+  const drawingMode = useDrawingStore((s) => s.mode);
+  const drawingSizeIndex = useDrawingStore((s) => s.sizeIndex);
 
   const lineStartRef = useRef<{ x: number; y: number; id?: string } | null>(null);
   const lineDragRef = useRef<Pt | null>(null);
@@ -532,7 +651,8 @@ export default function CanvasBoard() {
   const [importing, setImporting] = useState(0);
   const editingIdRef = useRef<string | null>(null);
   /** I tool che creano un elemento con un click mostrano l'anteprima sotto il mouse. */
-  const creationTool = tool !== "select" && tool !== "line" && tool !== "comment";
+  const creationTool =
+    tool !== "select" && tool !== "line" && tool !== "comment" && tool !== "draw";
 
   /** Orologio locale per nascondere i testi finché il timer è in esecuzione. */
   const [timerNow, setTimerNow] = useState(() => Date.now());
@@ -687,7 +807,12 @@ export default function CanvasBoard() {
     const nodes = selectedIds
       .filter((id) => {
         const el = elements[id];
-        return el && el.type !== "line" && isOwnedByViewer(el, role, guestId);
+        return (
+          el &&
+          el.type !== "line" &&
+          el.type !== "drawing" &&
+          isOwnedByViewer(el, role, guestId)
+        );
       })
       .map((id) => stage.findOne("#" + id))
       .filter(Boolean);
@@ -830,9 +955,148 @@ export default function CanvasBoard() {
   /** Con Ctrl (o Cmd) attivo aggancia l'angolo ai multipli di 45°. */
   const snapAngle = (start: Pt, pos: Pt, ctrl = ctrlRef.current): Pt => snapAngleTo(start, pos, ctrl);
 
+  /* ------------------------------ disegno -------------------------------- */
+
+  const beginDrawingStroke = (pos: Pt) => {
+    const ds = useDrawingStore.getState();
+    if (ds.mode === "eraser") return;
+    const style = strokeStyleFor(ds.mode, ds.sizeIndex, ds.color);
+    const draft: LiveStroke = { points: [pos.x, pos.y], ...style };
+    drawingStrokeRef.current = draft;
+    setLiveStroke({ ...draft, points: [...draft.points] });
+  };
+
+  const appendDrawingPoint = (pos: Pt) => {
+    const draft = drawingStrokeRef.current;
+    if (!draft) return;
+    const length = draft.points.length;
+    const lastX = draft.points[length - 2];
+    const lastY = draft.points[length - 1];
+    const minDist = 1.5 / Math.max(0.1, viewport.scale);
+    if (Math.hypot(pos.x - lastX, pos.y - lastY) < minDist) return;
+    draft.points.push(pos.x, pos.y);
+    setLiveStroke({ ...draft, points: [...draft.points] });
+  };
+
+  const commitDrawingStroke = () => {
+    const draft = drawingStrokeRef.current;
+    drawingStrokeRef.current = null;
+    setLiveStroke(null);
+    if (!draft) return;
+
+    const points = [...draft.points];
+    if (points.length < 4) {
+      // un semplice clic disegna un punto
+      points.push(points[0] + 0.01, points[1] + 0.01);
+    }
+
+    const id = nanoid();
+    const el: DrawingElement = {
+      id,
+      type: "drawing",
+      x: 0,
+      y: 0,
+      points,
+      stroke: draft.stroke,
+      strokeWidth: draft.strokeWidth,
+      opacity: draft.opacity,
+      mode: draft.mode,
+    };
+    useBoardStore.getState().addElement(el);
+    const added = useBoardStore.getState().elements[id];
+    useDrawingStore.getState().pushEntry({
+      before: { [id]: null },
+      after: { [id]: added ?? el },
+    });
+  };
+
+  /** Applica la gomma in un punto e accumula le modifiche per l'undo del gesto. */
+  const eraseAtPoint = (pos: Pt) => {
+    const gesture = eraserGestureRef.current;
+    if (!gesture) return;
+    const state = useBoardStore.getState();
+    const radius = eraserRadiusFor(useDrawingStore.getState().sizeIndex);
+    const changes: Record<string, CanvasElement | null> = {};
+
+    const recordBefore = (id: string, el: CanvasElement | null) => {
+      if (!(id in gesture.before)) gesture.before[id] = el;
+    };
+
+    for (const el of Object.values(state.elements)) {
+      if (el.type !== "drawing") continue;
+      if (!isOwnedByViewer(el, state.role, state.guestId)) continue;
+      const points = drawingPoints(el);
+      if (points.length < 2) continue;
+      const hitRadius = radius + (Number.isFinite(el.strokeWidth) ? el.strokeWidth / 2 : 1);
+      if (!strokeHitsCircle(points, pos, hitRadius)) continue;
+
+      recordBefore(el.id, el);
+      const pieces = erasePoints(points, pos, hitRadius);
+      if (pieces.length === 0) {
+        changes[el.id] = null;
+        continue;
+      }
+      changes[el.id] = { ...el, points: pieces[0] };
+      for (let index = 1; index < pieces.length; index += 1) {
+        const pieceId = nanoid();
+        recordBefore(pieceId, null);
+        changes[pieceId] = { ...el, id: pieceId, points: pieces[index] };
+      }
+    }
+
+    if (Object.keys(changes).length === 0) return;
+    gesture.changed = true;
+    useBoardStore.getState().applyLocalElements(changes);
+  };
+
+  const startErasing = (pos: Pt) => {
+    eraserGestureRef.current = { before: {}, changed: false, lastPoint: null };
+    eraseAtPoint(pos);
+    eraserGestureRef.current.lastPoint = pos;
+  };
+
+  const moveErasing = (pos: Pt) => {
+    const gesture = eraserGestureRef.current;
+    if (!gesture) return;
+    const radius = eraserRadiusFor(useDrawingStore.getState().sizeIndex);
+    const last = gesture.lastPoint;
+    if (last && Math.hypot(pos.x - last.x, pos.y - last.y) < Math.max(2, radius * 0.25)) {
+      return;
+    }
+    eraseAtPoint(pos);
+    gesture.lastPoint = pos;
+  };
+
+  const finishErasing = () => {
+    const gesture = eraserGestureRef.current;
+    eraserGestureRef.current = null;
+    if (!gesture || !gesture.changed) return;
+
+    const state = useBoardStore.getState();
+    const before: Record<string, CanvasElement | null> = {};
+    const after: Record<string, CanvasElement | null> = {};
+    for (const [id, previous] of Object.entries(gesture.before)) {
+      before[id] = previous;
+      after[id] = state.elements[id] ?? null;
+    }
+    useDrawingStore.getState().pushEntry({ before, after });
+  };
+
   const handleMouseDown = (e: any) => {
     ctrlRef.current = !!(e?.evt?.ctrlKey || e?.evt?.metaKey);
     if (editingId) return;
+    if (tool === "draw") {
+      if (typeof e?.evt?.button === "number" && e.evt.button !== 0) return;
+      const pos = pointerPos();
+      const ds = useDrawingStore.getState();
+      if (ds.mode === "eraser") {
+        setEraserPos(pos);
+        startErasing(pos);
+      } else {
+        beginDrawingStroke(pos);
+      }
+      return;
+    }
     if (tool === "comment") {
       // il thread viene creato solo quando l'utente invia il commento
       setCommentDraft(pointerPos());
@@ -859,6 +1123,17 @@ export default function CanvasBoard() {
 
   const handleMouseMove = (e: any) => {
     ctrlRef.current = !!(e?.evt?.ctrlKey || e?.evt?.metaKey);
+    if (tool === "draw") {
+      const pos = pointerPos();
+      const ds = useDrawingStore.getState();
+      if (ds.mode === "eraser") {
+        setEraserPos(pos);
+        if (eraserGestureRef.current) moveErasing(pos);
+      } else if (drawingStrokeRef.current) {
+        appendDrawingPoint(pos);
+      }
+      return;
+    }
     if (creationTool) movePreview();
     if (tool !== "line" || !lineStartRef.current) return;
     const pos = snapAngle(lineStartRef.current, pointerPos());
@@ -866,8 +1141,22 @@ export default function CanvasBoard() {
     setLineDrag(pos);
   };
 
+  const handleMouseLeave = () => {
+    hidePreview();
+    if (tool === "draw") {
+      if (drawingStrokeRef.current) commitDrawingStroke();
+      if (eraserGestureRef.current) finishErasing();
+      setEraserPos(null);
+    }
+  };
+
   const handleMouseUp = (e: any) => {
     ctrlRef.current = !!(e?.evt?.ctrlKey || e?.evt?.metaKey);
+    if (tool === "draw") {
+      if (drawingStrokeRef.current) commitDrawingStroke();
+      if (eraserGestureRef.current) finishErasing();
+      return;
+    }
     if (tool !== "line" || !lineStartRef.current) return;
     const start = lineStartRef.current;
     const pos = snapAngle(start, pointerPos());
@@ -878,6 +1167,7 @@ export default function CanvasBoard() {
   };
 
   const handleClick = (e: any) => {
+    if (tool === "draw") return;
     if (editingId) {
       commitEdit();
       return;
@@ -928,16 +1218,20 @@ export default function CanvasBoard() {
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onClick={handleClick}
-        onMouseLeave={hidePreview}
+        onMouseLeave={handleMouseLeave}
         style={{
           cursor:
-            tool === "line" || tool === "comment"
-              ? "crosshair"
-              : tool === "text"
-                ? "text"
-                : tool === "select"
-                  ? "default"
-                  : "copy",
+            tool === "draw"
+              ? drawingMode === "eraser"
+                ? "none"
+                : "crosshair"
+              : tool === "line" || tool === "comment"
+                ? "crosshair"
+                : tool === "text"
+                  ? "text"
+                  : tool === "select"
+                    ? "default"
+                    : "copy",
         }}
         className="bg-neutral-100"
       >
@@ -1194,8 +1488,65 @@ export default function CanvasBoard() {
               );
             }
 
+            if (el.type === "drawing") {
+              const d = el as DrawingElement;
+              return (
+                <DrawingNode
+                  key={d.id}
+                  el={d}
+                  draggable={tool === "select" && !editingId && canEditElement(d)}
+                  onSelect={() => {
+                    if (tool === "select") select([d.id]);
+                  }}
+                  onUpdate={(updates) => updateElement(d.id, updates)}
+                />
+              );
+            }
+
             return null;
           })}
+
+          {/* tratto in corso di disegno */}
+          {liveStroke &&
+            (liveStroke.points.length >= 4 ? (
+              <Line
+                points={liveStroke.points}
+                stroke={liveStroke.stroke}
+                strokeWidth={liveStroke.strokeWidth}
+                opacity={liveStroke.opacity}
+                lineCap="round"
+                lineJoin="round"
+                globalCompositeOperation={
+                  liveStroke.mode === "highlighter" ? "multiply" : undefined
+                }
+                listening={false}
+              />
+            ) : (
+              <Circle
+                x={liveStroke.points[0]}
+                y={liveStroke.points[1]}
+                radius={liveStroke.strokeWidth / 2}
+                fill={liveStroke.stroke}
+                opacity={liveStroke.opacity}
+                globalCompositeOperation={
+                  liveStroke.mode === "highlighter" ? "multiply" : undefined
+                }
+                listening={false}
+              />
+            ))}
+
+          {/* cursore della gomma */}
+          {tool === "draw" && drawingMode === "eraser" && eraserPos && (
+            <Circle
+              x={eraserPos.x}
+              y={eraserPos.y}
+              radius={eraserRadiusFor(drawingSizeIndex)}
+              fill="rgba(148,163,184,0.18)"
+              stroke="#475569"
+              strokeWidth={1.5 / viewport.scale}
+              listening={false}
+            />
+          )}
 
           {/* anteprima dell'elemento che verrà creato sotto il puntatore */}
           {creationTool && (

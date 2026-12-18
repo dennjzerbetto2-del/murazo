@@ -11,11 +11,16 @@ import {
   Frame,
   Minus,
   MessageSquarePlus,
+  PenTool,
 } from "lucide-react";
 import EmojiPicker from "@/components/ui/EmojiPicker";
+import DrawingToolbar from "@/components/ui/DrawingToolbar";
+import { useDrawingStore } from "@/store/useDrawingStore";
 
 export default function Toolbar() {
-  const { tool, setTool } = useBoardStore();
+  const { tool, setTool, clearSelection } = useBoardStore();
+
+  if (tool === "draw") return <DrawingToolbar />;
 
   const tools = [
     { id: "select" as const, icon: MousePointer2, label: "Seleziona" },
@@ -26,8 +31,17 @@ export default function Toolbar() {
     { id: "circle" as const, icon: Circle, label: "Cerchio" },
     { id: "frame" as const, icon: Frame, label: "Frame" },
     { id: "line" as const, icon: Minus, label: "Linea" },
+    { id: "draw" as const, icon: PenTool, label: "Disegna (penna, marker, evidenziatore, gomma)" },
     { id: "comment" as const, icon: MessageSquarePlus, label: "Commento" },
   ];
+
+  const selectTool = (id: (typeof tools)[number]["id"]) => {
+    if (id === "draw") {
+      clearSelection();
+      useDrawingStore.getState().clearHistory();
+    }
+    setTool(id);
+  };
 
   const addEmoji = (emoji: string) => {
     const state = useBoardStore.getState();
@@ -48,7 +62,7 @@ export default function Toolbar() {
           <button
             key={t.id}
             type="button"
-            onClick={() => setTool(t.id)}
+            onClick={() => selectTool(t.id)}
             aria-pressed={active}
             title={t.label}
             className={`flex items-center justify-center p-2 rounded-lg cursor-pointer transition-colors ${
