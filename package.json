@@ -9,7 +9,7 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "konva": "^10.9.0",
+    "konva": "^10.14.0",
     "lucide-react": "^1.88.0",
     "nanoid": "^6.0.2",
     "next": "16.5.0",
