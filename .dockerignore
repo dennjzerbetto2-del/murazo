@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+.gitignore
+data
+.env
+.env.*
+*.tsbuildinfo
+coverage
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
