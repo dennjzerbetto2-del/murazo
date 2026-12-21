@@ -1,4 +1,6 @@
 import { boardExists, getBoard, getBoardRev, listBoardOps } from "@/lib/db";
+import { subscribeBoardCursors } from "@/lib/board-cursor-presence";
+import { CURSOR_EVENT_NAME } from "@/lib/board-cursor-protocol";
 import { subscribeBoard } from "@/lib/board-events";
 import type { BoardDetail } from "@/types/api";
 import type { BoardEvent } from "@/types/sync";
@@ -89,12 +91,14 @@ export async function GET(request: Request, { params }: Ctx) {
         let closed = false;
         let ping: ReturnType<typeof setInterval> | null = null;
         let unsubscribe: (() => void) | null = null;
+        let unsubscribeCursors: (() => void) | null = null;
 
         const close = () => {
           if (closed) return;
           closed = true;
           if (ping) clearInterval(ping);
           unsubscribe?.();
+          unsubscribeCursors?.();
           if (onAbort) request.signal.removeEventListener("abort", onAbort);
           try {
             controller.close();
@@ -202,6 +206,12 @@ export async function GET(request: Request, { params }: Ctx) {
             if (closed) return;
 
             enqueue(encoder.encode(": connected\n\n"));
+            unsubscribeCursors = subscribeBoardCursors(id, (event) => {
+              // I cursori non hanno seq/id SSE. Se la connessione è lenta, salta
+              // questo aggiornamento effimero senza toccare il flusso persistente.
+              if (!live || closed || (controller.desiredSize ?? 0) <= 0) return;
+              enqueue(encoder.encode(`event: ${CURSOR_EVENT_NAME}\ndata: ${JSON.stringify(event)}\n\n`));
+            });
 
             ping = setInterval(() => {
               if (closed) return;

@@ -1,6 +1,8 @@
 "use client";
 
 import { nanoid } from "nanoid";
+import { receiveBoardCursor } from "@/lib/board-cursor-client";
+import { CURSOR_EVENT_NAME, isCursorEvent } from "@/lib/board-cursor-protocol";
 import { moveLayer } from "@/lib/layer-order";
 import { isOwnedByViewer } from "@/lib/ownership";
 import { useBoardStore } from "@/store/useBoardStore";
@@ -28,6 +30,8 @@ export function getClientId(): string {
 /** Chiave di conflitto: due operazioni sulla stessa chiave si sovrascrivono. */
 function keyOf(op: BoardOp): string {
   switch (op.kind) {
+    case "history":
+      return `history:${op.requestId}`;
     case "upsert":
       return `el:${op.element.id}`;
     case "delete":
@@ -47,9 +51,11 @@ function rejectedKey(op: BoardOp): string {
   return op.kind === "move" ? `move:${op.id}` : keyOf(op);
 }
 
-function applyOp(op: BoardEventOp): void {
+function applyOp(op: BoardEventOp | BoardOp): void {
   const state = useBoardStore.getState();
   switch (op.kind) {
+    case "history":
+      break; // L'undo non modifica la vista prima del controllo sul server.
     case "upsert":
       state.applyRemoteElement(op.element);
       break;
@@ -103,6 +109,7 @@ export function startBoardSync(boardId: string, since: number, token: string): (
   const store = useBoardStore;
 
   let lastSeq = since;
+  let lastResetSeq = since;
   let queue: BoardOp[] = [];
   let inFlightBatch: BoardOp[] | null = null;
   // I batch sono atomici: una risposta permanente fa isolare le operazioni
@@ -158,7 +165,10 @@ export function startBoardSync(boardId: string, since: number, token: string): (
     if (closed || sending || queue.length === 0) return;
 
     sending = true;
-    const batch = queue.splice(0, batchWindows.shift() ?? MAX_BATCH);
+    const batchLimit = batchWindows.shift() ?? MAX_BATCH;
+    const historyIndex = queue.findIndex((op) => op.kind === "history");
+    // Una richiesta di cronologia aspetta che siano concluse le scritture precedenti.
+    const batch = queue.splice(0, historyIndex < 0 ? batchLimit : Math.min(batchLimit, Math.max(1, historyIndex)));
     const orderSeqAtSend = lastEvent.get("order")?.seq ?? 0;
     inFlightBatch = batch;
     try {
@@ -180,11 +190,20 @@ export function startBoardSync(boardId: string, since: number, token: string): (
           batchWindows.unshift(left, batch.length - left);
         } else {
           const op = batch[0];
-          const key = rejectedKey(op);
-          rejected.delete(key);
-          rejected.set(key, op);
           settlePending(op);
-          store.getState().setSaveStatus("unsaved");
+          if (op.kind === "history") {
+            store.getState().finishBoardHistory(op.requestId, false, true);
+            if (rejected.size) store.getState().setSaveStatus("unsaved");
+            else if (!queue.length) {
+              store.getState().markSaved(Date.now());
+              setExitWarning(false);
+            }
+          } else {
+            const key = rejectedKey(op);
+            rejected.delete(key);
+            rejected.set(key, op);
+            store.getState().setSaveStatus("unsaved");
+          }
         }
         return;
       }
@@ -218,6 +237,29 @@ export function startBoardSync(boardId: string, since: number, token: string): (
             applyingRemote = false;
           }
         }
+      }
+
+      const requested = batch[0];
+      if (requested.kind === "history") {
+        const result = data.historyResults?.find((item) => item.requestId === requested.requestId);
+        const event = result?.event;
+        if (event && event.op.kind !== "reset") {
+          const key = keyOf(event.op);
+          // La risposta HTTP può arrivare prima di SSE. Mai ripristinare sopra
+          // un evento più recente o una modifica locale ancora in coda.
+          if (lastResetSeq < event.seq && (lastEvent.get(key)?.seq ?? 0) < event.seq) {
+            lastEvent.set(key, event);
+            if (!pendingCount.has(key) && !rejected.has(key)) {
+              applyingRemote = true;
+              try {
+                applyOp(event.op);
+              } finally {
+                applyingRemote = false;
+              }
+            }
+          }
+        }
+        store.getState().finishBoardHistory(requested.requestId, Boolean(event), !result);
       }
 
       if (rejected.size > 0) {
@@ -289,6 +331,9 @@ export function startBoardSync(boardId: string, since: number, token: string): (
       );
     }
 
+    if (state.history.pending && state.history.pending !== prev.history.pending) {
+      ops.push({ kind: "history", ...state.history.pending.command });
+    }
     if (ops.length === 0) return;
 
     for (const op of ops) markPending(op);
@@ -301,6 +346,15 @@ export function startBoardSync(boardId: string, since: number, token: string): (
   const connect = () => {
     if (closed) return;
     source = new EventSource(`/api/boards/${boardId}/events?since=${lastSeq}`);
+    source.addEventListener(CURSOR_EVENT_NAME, (message) => {
+      if (closed) return;
+      try {
+        const event: unknown = JSON.parse((message as MessageEvent).data);
+        if (isCursorEvent(event)) receiveBoardCursor(boardId, event);
+      } catch {
+        // Un evento effimero malformato non interrompe la sincronizzazione.
+      }
+    });
     source.onmessage = (message) => {
       let event: BoardEvent;
       try {
@@ -316,6 +370,7 @@ export function startBoardSync(boardId: string, since: number, token: string): (
       // modifiche locali non ancora confermate.
       if (op.kind === "reset") {
         lastSeq = Math.max(lastSeq, event.seq);
+        lastResetSeq = Math.max(lastResetSeq, event.seq);
         // lo snapshot è autoritativo fino a questo seq: gli eventi precedenti
         // non devono più essere riapplicati dopo la conferma di un batch
         lastEvent.clear();
@@ -335,6 +390,7 @@ export function startBoardSync(boardId: string, since: number, token: string): (
 
       lastSeq = event.seq;
       const key = keyOf(op);
+      if ((lastEvent.get(key)?.seq ?? 0) > event.seq) return; // risposta HTTP della cronologia già più avanti
       lastEvent.set(key, event);
 
       applyingRemote = true;

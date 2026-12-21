@@ -1207,11 +1207,15 @@ export default function CanvasBoard() {
         x={viewport.x}
         y={viewport.y}
         draggable={tool === "select" && !editingId}
+        onDragStart={(e) => {
+          if (e.target !== stageRef.current) useBoardStore.getState().beginElementDrag(e.target.id());
+        }}
         onDragMove={(e) => {
           if (e.target === stageRef.current) setViewport({ x: e.target.x(), y: e.target.y() });
         }}
         onDragEnd={(e) => {
           if (e.target === stageRef.current) setViewport({ x: e.target.x(), y: e.target.y() });
+          else useBoardStore.getState().endElementDrag(e.target.id());
         }}
         onWheel={handleWheel}
         onMouseDown={handleMouseDown}
@@ -1442,6 +1446,7 @@ export default function CanvasBoard() {
                   draggable={tool === "select" && !editingId && canEditElement(l)}
                   onClick={(e) => { e.cancelBubble = true; if (tool === "select") select([l.id]); }}
                   onDragStart={() => {
+                    useBoardStore.getState().beginElementDrag(l.id);
                     dragBase.current[l.id] = [p0.x, p0.y, p1.x, p1.y];
                     if (l.startId || l.endId) {
                       updateElement(l.id, {

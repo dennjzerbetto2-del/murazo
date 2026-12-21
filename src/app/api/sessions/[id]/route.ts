@@ -1,4 +1,5 @@
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
+import { invalidateBoardCursorProfile, revokeBoardCursor } from "@/lib/board-cursor-presence";
 import { deleteSession, touchSession } from "@/lib/db";
 import { normalizeAvatar, normalizeName } from "@/lib/session-profile";
 import { sessionTokenFromRequest } from "@/lib/session-token";
@@ -31,6 +32,7 @@ export async function PATCH(request: Request, { params }: Ctx) {
 
   const session = await touchSession(id, token, updates);
   if (!session) return Response.json({ error: "Sessione non trovata" }, { status: 404 });
+  if (updates.name !== undefined) invalidateBoardCursorProfile(id);
   return Response.json(session);
 }
 
@@ -41,6 +43,7 @@ export async function DELETE(request: Request, { params }: Ctx) {
 
   const { id } = await params;
   const token = sessionTokenFromRequest(request);
-  await deleteSession(id, token);
+  const boardId = await deleteSession(id, token);
+  if (boardId !== null) revokeBoardCursor(boardId, id);
   return Response.json({ ok: true });
 }

@@ -1,3 +1,4 @@
+import { HISTORY_CLIENT_PREFIX } from "@/lib/board-history";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { boardPrincipalFromRequest } from "@/lib/board-auth";
 import { applyBoardOps } from "@/lib/db";
@@ -16,6 +17,17 @@ function isBoardOp(value: unknown): value is BoardOp {
   const op = value as Record<string, unknown>;
 
   switch (op.kind) {
+    case "history": {
+      if (!isSafeElementId(op.requestId)) return false;
+      const before = op.before;
+      const after = op.after;
+      if (before === null) return isCanvasElement(after) && after.type === "sticky";
+      if (after === null) return isCanvasElement(before) && before.type === "sticky";
+      return (
+        isCanvasElement(before) && isCanvasElement(after) &&
+        before.id === after.id && before.type === after.type
+      );
+    }
     case "upsert":
       return isCanvasElement(op.element);
     case "delete":
@@ -79,7 +91,10 @@ export async function POST(request: Request, { params }: Ctx) {
   }
 
   const { clientId, ops } = body as { clientId?: unknown; ops?: unknown };
-  if (typeof clientId !== "string" || clientId.length === 0 || clientId.length > 100) {
+  if (
+    typeof clientId !== "string" || clientId.length === 0 || clientId.length > 100 ||
+    clientId.startsWith(HISTORY_CLIENT_PREFIX)
+  ) {
     return Response.json({ error: "clientId non valido" }, { status: 400 });
   }
   if (!Array.isArray(ops) || ops.length === 0 || ops.length > MAX_OPS) {
@@ -105,6 +120,7 @@ export async function POST(request: Request, { params }: Ctx) {
   const response: BoardOpsResponse = {
     ok: true,
     lastSeq: result.events.length > 0 ? result.events[result.events.length - 1].seq : 0,
+    ...(result.historyResults.length ? { historyResults: result.historyResults } : {}),
   };
   return Response.json(response);
 }

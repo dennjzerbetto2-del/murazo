@@ -57,7 +57,8 @@ test("large boards send bounded writes and isolate permanent failures", async (t
   });
 
   globalThis.EventSource = class {
-    constructor() { activeSource = this; }
+    constructor() { activeSource = { onmessage: (event) => this.onmessage?.(event) }; }
+    addEventListener() {}
     close() { activeSource = undefined; }
   };
   const handlers = new Map();
