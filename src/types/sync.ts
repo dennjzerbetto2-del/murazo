@@ -1,4 +1,5 @@
 import type { BoardComment, BoardTimer, CanvasElement } from "@/types";
+import type { HistoryCommand } from "@/lib/board-history";
 
 /** Spostamento assoluto, ripetibile anche dopo una risposta HTTP persa. */
 export type LayerMove = { id: string } & (
@@ -8,6 +9,7 @@ export type LayerMove = { id: string } & (
 
 /** Operazione incrementale applicata a una board. */
 export type BoardOp =
+  | ({ kind: "history" } & HistoryCommand)
   | { kind: "upsert"; element: CanvasElement }
   | { kind: "delete"; id: string }
   | { kind: "order"; order: string[] }
@@ -31,7 +33,7 @@ export interface BoardResetOp {
 }
 
 /** Operazione presente nel flusso SSE: le operazioni dei client più il reset. */
-export type BoardEventOp = BoardOp | BoardResetOp;
+export type BoardEventOp = Exclude<BoardOp, { kind: "history" }> | BoardResetOp;
 
 /** Evento pubblicato dal server: ogni operazione ha un `seq` monotono per board. */
 export interface BoardEvent {
@@ -45,7 +47,10 @@ export interface BoardOpsRequest {
   ops: BoardOp[];
 }
 
+export type HistoryResult = { requestId: string; event: BoardEvent | null };
+
 export interface BoardOpsResponse {
   ok: true;
   lastSeq: number;
+  historyResults?: HistoryResult[];
 }

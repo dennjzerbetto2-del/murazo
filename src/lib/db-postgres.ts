@@ -117,6 +117,7 @@ async function ensureSchema(pool: Pool) {
     CREATE INDEX IF NOT EXISTS idx_elements_board ON elements(board_id, z);
     CREATE INDEX IF NOT EXISTS idx_sessions_board ON sessions(board_id, last_seen_at);
     CREATE INDEX IF NOT EXISTS idx_board_ops_board ON board_ops(board_id, seq);
+    CREATE INDEX IF NOT EXISTS idx_board_ops_receipt ON board_ops(board_id, client_id, seq);
     CREATE INDEX IF NOT EXISTS idx_comments_board ON comments(board_id, created_at);
 
     ALTER TABLE boards ADD COLUMN IF NOT EXISTS timer TEXT;

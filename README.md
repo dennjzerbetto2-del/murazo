@@ -14,15 +14,16 @@ Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, R
 - **Testo formattato**: dimensione, grassetto, corsivo, sottolineato, colore e allineamento.
 - **Linee e connettori** con stile pieno/tratteggiato/punteggiato, frecce e aggancio alle forme.
 - **Disegno a mano libera**: penna, marker, evidenziatore e gomma con colore, spessore, opacità, annulla/ripristina e pulsante "Fine disegno".
-- **Frame** per raggruppare visivamente aree della board.
+- **Frame** per raggruppare visivamente aree della board. Il navigatore salta a un frame o inquadra tutti gli elementi senza spostare la vista degli altri.
+- **Annulla/Ripeti sulla board** per spostamenti, testo e post-it. Usa `Ctrl/Cmd + Z` e `Ctrl/Cmd + Shift + Z`. Non sovrascrive una modifica concorrente allo stesso campo; il disegno a mano libera mantiene la propria cronologia.
 - **Immagini**: upload, incolla dagli appunti (`Ctrl/Cmd + V`), copia negli appunti (`Ctrl/Cmd + C`), ridimensionamento e spostamento; i file sono salvati nel database.
-- **Presenza**: elenco delle sessioni attive sulla board con avatar e heartbeat.
+- **Presenza**: elenco delle sessioni attive sulla board e cursori live con nome e colore. I cursori non vengono salvati nella board.
 - **Permessi**: l'amministratore crea le board e può modificare qualsiasi elemento; gli ospiti entrano dal link senza autenticazione e possono creare, modificare ed eliminare solo i propri elementi.
 - **Copia e incolla di elementi**: chiunque può copiare un elemento presente sulla board (anche di un altro ospite) e incollarlo come nuova copia di cui diventa proprietario.
 - **Selezione multipla** con trasformazione, riordino dei livelli, eliminazione con `Delete`/`Backspace`.
 - **Esportazione** della board in SVG (vettoriale) e PDF (una pagina, con immagini incluse) dal menu in alto.
 
-> Nota: gli elementi, l'ordine e il titolo sono sincronizzati in tempo reale; le modifiche concorrenti sullo stesso elemento sono risolte con last-write-wins. La viewport (pan/zoom) resta locale a ogni utente. La presenza è indicata tramite sessioni con heartbeat; i cursori live non sono ancora implementati.
+> Nota: gli elementi, l'ordine e il titolo sono sincronizzati in tempo reale; le modifiche concorrenti sullo stesso elemento sono risolte con last-write-wins. La viewport (pan/zoom) resta locale a ogni utente. La presenza usa sessioni con heartbeat; il movimento dei cursori è effimero e non viene inserito nell’op log.
 
 ## Stack tecnico
 
@@ -129,7 +130,8 @@ I file `.env*` sono ignorati da Git.
 | `PUT` | `/api/boards/[id]` | Salvataggio legacy dell'intera board con aggiornamento realtime (solo admin) |
 | `DELETE` | `/api/boards/[id]` | Elimina una board (solo admin) |
 | `POST` | `/api/boards/[id]/ops` | Invia un batch di operazioni incrementali (richiede token admin o ospite) |
-| `GET` | `/api/boards/[id]/events` | Stream SSE delle operazioni (`?since=` o `Last-Event-ID`) |
+| `GET` | `/api/boards/[id]/events` | Stream SSE delle operazioni (`?since=` o `Last-Event-ID`) e dei cursori effimeri |
+| `POST` | `/api/boards/[id]/cursors` | Aggiorna o nasconde il cursore con il token di una sessione attiva |
 | `GET` | `/api/boards/[id]/sessions` | Sessioni attive sulla board |
 | `POST` | `/api/boards/[id]/sessions` | Crea una sessione |
 | `PATCH` | `/api/sessions/[id]` | Heartbeat della sessione |

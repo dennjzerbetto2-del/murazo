@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { nanoid } from "nanoid";
 import { moveLayer } from "@/lib/layer-order";
 import type { BoardComment, BoardTimer, CanvasElement, CommentAuthor, CommentReply } from "@/types";
 import type { BoardDetail, BoardSummary, CreatedSession, SessionInfo, TemplateDetail, TemplateSummary } from "@/types/api";
-import type { BoardEvent, BoardEventOp, BoardOp } from "@/types/sync";
+import type { BoardEvent, BoardEventOp, BoardOp, HistoryResult } from "@/types/sync";
+import { HISTORY_CLIENT_PREFIX, resolveHistoryUpdate, sameHistoryValue } from "@/lib/board-history";
 import type { DbDriver, DbExecutor, DbRow, SqlParam } from "@/lib/db-driver";
 import { instantiateTemplateAt } from "@/lib/template-elements";
 import { createSessionToken, hashSessionToken, sessionTokenMatches } from "@/lib/session-token";
@@ -456,7 +458,7 @@ class ForbiddenOpError extends Error {}
 class BoardNotFoundError extends Error {}
 
 type AppliedOp = {
-  op: BoardOp;
+  op: Exclude<BoardOp, { kind: "history" }>;
   /** L'upsert è stato scartato perché l'id è tombstonato. */
   ignored: boolean;
 };
@@ -533,7 +535,7 @@ function ownsComment(principal: BoardPrincipal, authorId: string): boolean {
 async function applyOpToDb(
   db: DbExecutor,
   boardId: string,
-  op: BoardOp,
+  op: Exclude<BoardOp, { kind: "history" }>,
   principal: BoardPrincipal
 ): Promise<AppliedOp> {
   switch (op.kind) {
@@ -782,8 +784,50 @@ async function applyOpToDb(
   }
 }
 
+/**
+ * Il controllo e la scrittura avvengono sotto lo stesso lock della board:
+ * eventuali modifiche non ancora ricevute via SSE non vengono sovrascritte.
+ */
+async function resolveHistoryOp(
+  db: DbExecutor,
+  boardId: string,
+  op: Extract<BoardOp, { kind: "history" }>,
+  principal: BoardPrincipal
+): Promise<Extract<BoardOp, { kind: "upsert" | "delete" }> | null> {
+  const { before, after } = op;
+  if (!before) {
+    if (!after || after.type !== "sticky" || (await readElementRow(db, boardId, after.id))) return null;
+    return { kind: "upsert", element: after };
+  }
+
+  const current = await readElementRow(db, boardId, before.id);
+  if (!current) return null;
+  if (!canModifyElement(principal, current)) throw new ForbiddenOpError();
+  if (after) {
+    const next = resolveHistoryUpdate(current, before, after);
+    if (!next) return null;
+    if (next.type === "line" && current.type === "line") {
+      if (next.startId && next.startId !== current.startId && !(await readElementRow(db, boardId, next.startId))) return null;
+      if (next.endId && next.endId !== current.endId && !(await readElementRow(db, boardId, next.endId))) return null;
+    }
+    return { kind: "upsert", element: next };
+  }
+
+  if (current.type !== "sticky" || !sameHistoryValue(current, before)) return null;
+  // Non scollegare con l'undo connettori aggiunti nel frattempo.
+  const lines = await db.all<DbRow>(
+    "SELECT data FROM elements WHERE board_id = ? AND type = 'line'",
+    [boardId]
+  );
+  for (const row of lines) {
+    const line = JSON.parse(String(row.data)) as { startId?: string; endId?: string };
+    if (line.startId === current.id || line.endId === current.id) return null;
+  }
+  return { kind: "delete", id: current.id };
+}
+
 export type ApplyBoardOpsResult =
-  | { status: "ok"; events: BoardEvent[] }
+  | { status: "ok"; events: BoardEvent[]; historyResults: HistoryResult[] }
   | { status: "not-found" }
   | { status: "forbidden" };
 
@@ -803,40 +847,70 @@ export async function applyBoardOps(
   const driver = await getDbDriver();
 
   try {
-    const events = await driver.transaction(async (db) => {
+    const result = await driver.transaction(async (db) => {
       await lockBoard(db, boardId);
       const exists = await db.get<DbRow>("SELECT 1 AS ok FROM boards WHERE id = ?", [boardId]);
       if (!exists) throw new BoardNotFoundError();
 
       const now = Date.now();
-      const appliedEvents: BoardEvent[] = [];
-      for (const op of ops) {
+      const events: BoardEvent[] = [];
+      const historyResults: HistoryResult[] = [];
+      for (const requested of ops) {
+        const historyClientId = requested.kind === "history"
+          ? HISTORY_CLIENT_PREFIX + createHash("sha256")
+              .update(JSON.stringify([principal.kind, principal.ownerId, clientId, requested.requestId]))
+              .digest("base64url")
+          : null;
+        if (historyClientId && requested.kind === "history") {
+          // Un retry dopo la perdita della risposta deve restituire la ricevuta
+          // originaria, non riapplicare l'azione o pubblicarla una seconda volta.
+          const receipt = await db.get<DbRow>(
+            "SELECT seq, op FROM board_ops WHERE board_id = ? AND client_id = ? ORDER BY seq DESC LIMIT 1",
+            [boardId, historyClientId]
+          );
+          if (receipt) {
+            historyResults.push({ requestId: requested.requestId, event: {
+              seq: Number(receipt.seq), clientId: historyClientId,
+              op: JSON.parse(String(receipt.op)) as BoardEventOp,
+            } });
+            continue;
+          }
+        }
+        const op = requested.kind === "history"
+          ? await resolveHistoryOp(db, boardId, requested, principal)
+          : requested;
+        if (!op) {
+          if (requested.kind === "history") historyResults.push({ requestId: requested.requestId, event: null });
+          continue;
+        }
         const applied = await applyOpToDb(db, boardId, op, principal);
+        if (requested.kind === "history" && applied.ignored) {
+          historyResults.push({ requestId: requested.requestId, event: null });
+          continue;
+        }
         // se l'upsert riguarda un id cancellato, il server lo rispedisce come
         // delete: anche il client che l'ha inviato deve rimuoverlo dallo stato
-        const effectiveOp: BoardOp =
+        const effectiveOp: BoardEventOp =
           applied.ignored && op.kind === "upsert"
             ? { kind: "delete", id: op.element.id }
             : applied.ignored && op.kind === "comment_upsert"
               ? { kind: "comment_delete", id: op.comment.id }
               : applied.op;
-        const effectiveClientId = applied.ignored ? "__server__" : clientId;
+        const effectiveClientId = applied.ignored ? "__server__" : historyClientId ?? clientId;
         const inserted = await db.get<DbRow>(
           "INSERT INTO board_ops (board_id, client_id, op, created_at) VALUES (?, ?, ?, ?) RETURNING seq",
           [boardId, effectiveClientId, JSON.stringify(effectiveOp), now]
         );
         if (!inserted) throw new Error("Impossibile registrare l'operazione");
-        appliedEvents.push({
-          seq: Number(inserted.seq),
-          clientId: effectiveClientId,
-          op: effectiveOp,
-        });
+        const event = { seq: Number(inserted.seq), clientId: effectiveClientId, op: effectiveOp };
+        events.push(event);
+        if (requested.kind === "history") historyResults.push({ requestId: requested.requestId, event });
       }
-      await db.run("UPDATE boards SET updated_at = ? WHERE id = ?", [now, boardId]);
-      return appliedEvents;
+      if (events.length) await db.run("UPDATE boards SET updated_at = ? WHERE id = ?", [now, boardId]);
+      return { events, historyResults };
     });
 
-    return { status: "ok", events };
+    return { status: "ok", ...result };
   } catch (error) {
     if (error instanceof ForbiddenOpError) return { status: "forbidden" };
     if (error instanceof BoardNotFoundError) return { status: "not-found" };
@@ -956,6 +1030,7 @@ export async function getUpload(id: string): Promise<StoredUpload | null> {
 
 /* ------------------------------ sessions ------------------------------ */
 
+const SESSION_TTL_MS = 60_000;
 const SESSION_COLORS = ["#2563eb", "#16a34a", "#db2777", "#ea580c", "#7c3aed", "#0891b2"];
 
 export async function createSession(boardId: string, name: string, avatar = ""): Promise<CreatedSession> {
@@ -1025,7 +1100,23 @@ export async function touchSession(
   });
 }
 
-export async function listActiveSessions(boardId: string, ttlMs = 60_000): Promise<SessionInfo[]> {
+/** Legge la presenza autenticata senza estendere il suo heartbeat. */
+export async function getOwnedActiveSession(
+  boardId: string, id: string, token: string
+): Promise<(Pick<SessionInfo, "id" | "boardId" | "name" | "color"> & { expiresAt: number }) | null> {
+  const db = await getDbDriver();
+  const row = await db.get<DbRow>(
+    "SELECT id, board_id, name, color, token_hash, last_seen_at FROM sessions WHERE id = ? AND board_id = ? AND last_seen_at >= ?",
+    [id, boardId, Date.now() - SESSION_TTL_MS]
+  );
+  if (!row || !sessionTokenMatches(String(row.token_hash), token)) return null;
+  return {
+    id: String(row.id), boardId: String(row.board_id), name: String(row.name), color: String(row.color),
+    expiresAt: Number(row.last_seen_at) + SESSION_TTL_MS,
+  };
+}
+
+export async function listActiveSessions(boardId: string, ttlMs = SESSION_TTL_MS): Promise<SessionInfo[]> {
   const driver = await getDbDriver();
   const threshold = Date.now() - ttlMs;
 
@@ -1052,14 +1143,14 @@ export async function listActiveSessions(boardId: string, ttlMs = 60_000): Promi
 }
 
 /** Elimina una sessione solo se il token corrisponde a quello del proprietario. */
-export async function deleteSession(id: string, token: string): Promise<boolean> {
+export async function deleteSession(id: string, token: string): Promise<string | null> {
   const driver = await getDbDriver();
 
   return driver.transaction(async (db) => {
-    const owned = await db.get<DbRow>("SELECT token_hash FROM sessions WHERE id = ?", [id]);
-    if (!owned || !sessionTokenMatches(String(owned.token_hash), token)) return false;
+    const owned = await db.get<DbRow>("SELECT token_hash, board_id FROM sessions WHERE id = ?", [id]);
+    if (!owned || !sessionTokenMatches(String(owned.token_hash), token)) return null;
 
     const result = await db.run("DELETE FROM sessions WHERE id = ?", [id]);
-    return result.changes > 0;
+    return result.changes > 0 ? String(owned.board_id) : null;
   });
 }

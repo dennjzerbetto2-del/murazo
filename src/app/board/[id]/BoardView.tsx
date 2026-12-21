@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import CanvasBoard from "@/components/canvas/CanvasBoard";
+import BoardCursors from "@/components/canvas/BoardCursors";
 import Toolbar from "@/components/ui/Toolbar";
 import PropertiesPanel from "@/components/ui/PropertiesPanel";
 import BoardHeader from "@/components/ui/BoardHeader";
 import BoardTimer from "@/components/ui/BoardTimer";
+import BoardUndoControls from "@/components/ui/BoardUndoControls";
+import FrameNavigator from "@/components/ui/FrameNavigator";
 import CommentsLayer from "@/components/ui/CommentsLayer";
 import NamePrompt from "@/components/ui/NamePrompt";
 import { useBoardStore } from "@/store/useBoardStore";
@@ -88,7 +91,13 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [loadedBoardId, setLoadedBoardId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [activeSession, setActiveSession] = useState<{
+    boardId: string;
+    id: string;
+    token: string;
+  } | null>(null);
+  const currentSession = activeSession?.boardId === boardId ? activeSession : null;
+  const sessionId = currentSession?.id ?? null;
   /** Id pubblico e token privato della sessione corrente. */
   const sessionRef = useRef<{ id: string; token: string } | null>(null);
   /** Token admin oppure token ospite, usato per le scritture sulla board. */
@@ -202,7 +211,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   /* ------------------------------ sessioni ------------------------------- */
 
   useEffect(() => {
-    if (status !== "ready" || !boardId || !hasName) return;
+    if (status !== "ready" || !boardId || loadedBoardId !== boardId || !hasName) return;
 
     let cancelled = false;
     const currentProfile = profileRef.current;
@@ -225,7 +234,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
           return;
         }
         sessionRef.current = { id: created.session.id, token: created.token };
-        setSessionId(created.session.id);
+        setActiveSession({ boardId, id: created.session.id, token: created.token });
         await refresh();
       } catch {
         /* presenza non disponibile: la board resta usabile */
@@ -253,7 +262,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
       leave();
       sessionRef.current = null;
     };
-  }, [status, boardId, hasName]);
+  }, [status, boardId, loadedBoardId, hasName]);
 
   /* ------------------------------ cancella ------------------------------- */
 
@@ -292,7 +301,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
     );
   }
 
-  if (status === "loading") {
+  if (status === "loading" || loadedBoardId !== boardId) {
     return (
       <div className="w-screen h-screen flex items-center justify-center bg-neutral-50">
         <div className="flex flex-col items-center gap-3">
@@ -306,6 +315,13 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   return (
     <div className="relative w-screen h-screen overflow-hidden">
       <CanvasBoard />
+      {boardId && <BoardCursors boardId={boardId} session={currentSession} />}
+      <FrameNavigator />
+      {boardId && (
+        <div className="absolute right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50">
+          <BoardUndoControls boardId={boardId} />
+        </div>
+      )}
       <BoardHeader sessions={sessions} currentSessionId={sessionId} onRename={handleRename} />
       <Toolbar />
       <BoardTimer
