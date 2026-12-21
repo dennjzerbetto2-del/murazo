@@ -39,6 +39,15 @@ function SaveIndicator() {
     );
   }
 
+  if (saveStatus === "unsaved") {
+    return (
+      <span className="flex items-center gap-1.5 text-xs text-red-600" role="status"
+        title="Il server ha rifiutato alcune modifiche: sono visibili solo in questa scheda.">
+        <CloudOff size={13} /> Modifiche non salvate
+      </span>
+    );
+  }
+
   if (saveStatus === "error") {
     return (
       <span className="flex items-center gap-1.5 text-xs text-red-600">
@@ -100,6 +109,13 @@ export default function BoardHeader({ sessions, currentSessionId, onRename }: Bo
     <div className="absolute top-4 left-4 z-50 flex items-center gap-2 max-w-[calc(50vw-8rem)]">
       <Link
         href="/"
+        onNavigate={(event) => {
+          const status = useBoardStore.getState().saveStatus;
+          if ((status === "unsaved" || status === "error" || status === "saving") &&
+            !window.confirm("Ci sono modifiche non salvate. Vuoi uscire dalla board?")) {
+            event.preventDefault();
+          }
+        }}
         title="Tutte le board"
         className="flex items-center justify-center w-9 h-9 bg-white rounded-xl shadow-lg border border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-50 transition-colors"
       >

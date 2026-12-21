@@ -1,6 +1,7 @@
 "use client";
 
 import { nanoid } from "nanoid";
+import { moveLayer } from "@/lib/layer-order";
 import { isOwnedByViewer } from "@/lib/ownership";
 import { useBoardStore } from "@/store/useBoardStore";
 import type { BoardEvent, BoardEventOp, BoardOp, BoardOpsRequest, BoardOpsResponse } from "@/types/sync";
@@ -8,6 +9,10 @@ import type { BoardEvent, BoardEventOp, BoardOp, BoardOpsRequest, BoardOpsRespon
 const FLUSH_DELAY_MS = 80;
 const MAX_BATCH = 200;
 const RETRY_DELAY_MS = 1500;
+
+function isPermanentFailure(status: number): boolean {
+  return status >= 400 && status < 500 && ![408, 425, 429].includes(status);
+}
 
 /** Client generato dal server quando un upsert viene rifiutato (id cancellato). */
 const SERVER_CLIENT_ID = "__server__";
@@ -27,6 +32,8 @@ function keyOf(op: BoardOp): string {
       return `el:${op.element.id}`;
     case "delete":
       return `el:${op.id}`;
+    case "move":
+      return "order";
     case "comment_upsert":
       return `cm:${op.comment.id}`;
     case "comment_delete":
@@ -34,6 +41,10 @@ function keyOf(op: BoardOp): string {
     default:
       return op.kind;
   }
+}
+
+function rejectedKey(op: BoardOp): string {
+  return op.kind === "move" ? `move:${op.id}` : keyOf(op);
 }
 
 function applyOp(op: BoardEventOp): void {
@@ -47,6 +58,9 @@ function applyOp(op: BoardEventOp): void {
       break;
     case "order":
       state.applyRemoteOrder(op.order);
+      break;
+    case "move":
+      state.applyRemoteOrder(moveLayer(state.order, op));
       break;
     case "title":
       state.applyRemoteTitle(op.title);
@@ -91,11 +105,16 @@ export function startBoardSync(boardId: string, since: number, token: string): (
   let lastSeq = since;
   let queue: BoardOp[] = [];
   let inFlightBatch: BoardOp[] | null = null;
+  // I batch sono atomici: una risposta permanente fa isolare le operazioni
+  // per bisezione, senza ripresentare all'infinito quella rifiutata.
+  const batchWindows: number[] = [];
+  const rejected = new Map<string, BoardOp>();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let sending = false;
   let closed = false;
   let applyingRemote = false;
   let source: EventSource | null = null;
+  let exitWarning = false;
 
   // ultima operazione locale non ancora confermata, per chiave
   const pending = new Map<string, BoardOp>();
@@ -121,6 +140,12 @@ export function startBoardSync(boardId: string, since: number, token: string): (
     pending.delete(key);
   };
 
+  const restoreOrderOverlay = () => {
+    for (const op of rejected.values()) if (op.kind === "move") applyOp(op);
+    for (const op of inFlightBatch ?? []) if (op.kind === "move") applyOp(op);
+    for (const op of queue) if (op.kind === "move") applyOp(op);
+  };
+
   const scheduleFlush = (delay = FLUSH_DELAY_MS) => {
     if (closed || flushTimer) return;
     flushTimer = setTimeout(() => {
@@ -133,7 +158,8 @@ export function startBoardSync(boardId: string, since: number, token: string): (
     if (closed || sending || queue.length === 0) return;
 
     sending = true;
-    const batch = queue.splice(0, MAX_BATCH);
+    const batch = queue.splice(0, batchWindows.shift() ?? MAX_BATCH);
+    const orderSeqAtSend = lastEvent.get("order")?.seq ?? 0;
     inFlightBatch = batch;
     try {
       const payload: BoardOpsRequest = { clientId, ops: batch };
@@ -145,39 +171,70 @@ export function startBoardSync(boardId: string, since: number, token: string): (
         },
         body: JSON.stringify(payload),
       });
+      if (closed) return;
+      if (isPermanentFailure(res.status)) {
+        inFlightBatch = null;
+        if (batch.length > 1) {
+          const left = Math.floor(batch.length / 2);
+          queue = [...batch, ...queue];
+          batchWindows.unshift(left, batch.length - left);
+        } else {
+          const op = batch[0];
+          const key = rejectedKey(op);
+          rejected.delete(key);
+          rejected.set(key, op);
+          settlePending(op);
+          store.getState().setSaveStatus("unsaved");
+        }
+        return;
+      }
       if (!res.ok) throw new Error(`Sync fallita (${res.status})`);
 
       const data = (await res.json()) as BoardOpsResponse;
+      if (closed) return;
       inFlightBatch = null;
 
       // il batch è ora nell'op log: le operazioni locali non sono più "tip"
-      for (const op of batch) settlePending(op);
+      for (const op of batch) {
+        settlePending(op);
+        rejected.delete(rejectedKey(op));
+      }
 
       // se nel frattempo è arrivato un evento più recente, riallinea la chiave
-      for (const op of batch) {
-        const key = keyOf(op);
-        if (pendingCount.has(key)) continue;
+      for (const key of new Set(batch.map(keyOf))) {
+        if (key !== "order" && pendingCount.has(key)) continue;
         const last = lastEvent.get(key);
-        if (last && last.seq > data.lastSeq) {
+        if (last && (last.seq > data.lastSeq ||
+          (key === "order" && last.clientId === clientId && last.seq > orderSeqAtSend))) {
           applyingRemote = true;
           try {
             applyOp(last.op);
+            if (key === "order") restoreOrderOverlay();
+            else {
+              const unsaved = rejected.get(key);
+              if (unsaved) applyOp(unsaved);
+            }
           } finally {
             applyingRemote = false;
           }
         }
       }
 
-      if (queue.length === 0) {
+      if (rejected.size > 0) {
+        store.getState().setSaveStatus("unsaved");
+      } else if (queue.length === 0) {
         store.getState().markSaved(Date.now());
+        setExitWarning(false);
       } else {
         store.getState().setSaveStatus("saving");
       }
     } catch {
-      // rimette il batch in testa e riprova: nessuna modifica va persa
+      if (closed) return;
+      // Solo rete e risposte transitorie ritentano lo stesso batch.
       inFlightBatch = null;
       queue = [...batch, ...queue];
-      store.getState().setSaveStatus("error");
+      batchWindows.unshift(batch.length);
+      store.getState().setSaveStatus(rejected.size > 0 ? "unsaved" : "error");
       scheduleFlush(RETRY_DELAY_MS);
     } finally {
       sending = false;
@@ -197,15 +254,19 @@ export function startBoardSync(boardId: string, since: number, token: string): (
         ops.push({ kind: "delete", id });
       }
     }
-    for (const id of Object.keys(state.elements)) {
+    for (const id of state.order) {
       const el = state.elements[id];
-      if (el === prev.elements[id]) continue;
+      if (!el || el === prev.elements[id]) continue;
       // le modifiche locali a elementi altrui non vengono nemmeno inviate:
       // il server le rifiuterebbe e farebbero fallire l'intero batch
       if (!isOwnedByViewer(el, state.role, state.guestId)) continue;
       ops.push({ kind: "upsert", element: el });
     }
-    if (state.order !== prev.order) ops.push({ kind: "order", order: state.order });
+    // Upsert di nuovi elementi e delete cambiano già l'ordine sul server.
+    // Solo un comando esplicito dei livelli invia uno spostamento.
+    if (state.layerMove && state.layerMove !== prev.layerMove) {
+      ops.push({ kind: "move", ...state.layerMove });
+    }
     if (state.boardTitle !== prev.boardTitle && state.role === "admin") {
       ops.push({ kind: "title", title: state.boardTitle });
     }
@@ -232,7 +293,8 @@ export function startBoardSync(boardId: string, since: number, token: string): (
 
     for (const op of ops) markPending(op);
     queue.push(...ops);
-    store.getState().setSaveStatus("saving");
+    setExitWarning(true);
+    store.getState().setSaveStatus(rejected.size > 0 ? "unsaved" : "saving");
     scheduleFlush();
   });
 
@@ -260,7 +322,9 @@ export function startBoardSync(boardId: string, since: number, token: string): (
         applyingRemote = true;
         try {
           applyOp(op);
-          for (const local of pending.values()) applyOp(local);
+          for (const local of rejected.values()) if (local.kind !== "move") applyOp(local);
+          for (const local of pending.values()) if (local.kind !== "move") applyOp(local);
+          restoreOrderOverlay();
         } finally {
           applyingRemote = false;
         }
@@ -281,8 +345,11 @@ export function startBoardSync(boardId: string, since: number, token: string): (
           pending.delete(key);
         } else {
           // rimetti sopra l'evento le modifiche locali non ancora confermate
-          const local = pending.get(key);
-          if (local) applyOp(local);
+          if (key === "order") restoreOrderOverlay();
+          else {
+            const local = pending.get(key) ?? rejected.get(key);
+            if (local) applyOp(local);
+          }
         }
       } finally {
         applyingRemote = false;
@@ -314,6 +381,18 @@ export function startBoardSync(boardId: string, since: number, token: string): (
   };
 
   const onPageHide = () => flushKeepalive();
+  const onBeforeUnload = (event: BeforeUnloadEvent) => {
+    if (rejected.size === 0 && queue.length === 0 && !inFlightBatch) return;
+    event.preventDefault();
+    event.returnValue = true;
+  };
+
+  function setExitWarning(enabled: boolean) {
+    if (enabled === exitWarning) return;
+    exitWarning = enabled;
+    if (enabled) window.addEventListener("beforeunload", onBeforeUnload);
+    else window.removeEventListener("beforeunload", onBeforeUnload);
+  }
 
   connect();
   window.addEventListener("pagehide", onPageHide);
@@ -324,6 +403,7 @@ export function startBoardSync(boardId: string, since: number, token: string): (
     source?.close();
     source = null;
     window.removeEventListener("pagehide", onPageHide);
+    setExitWarning(false);
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = null;
     flushKeepalive();

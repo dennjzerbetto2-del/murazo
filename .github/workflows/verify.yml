@@ -1,0 +1,24 @@
+name: Verifica Murazo
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: corepack yarn install --frozen-lockfile
+      - run: corepack yarn test
+      - run: corepack yarn typecheck
+      - run: corepack yarn build

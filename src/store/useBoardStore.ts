@@ -2,6 +2,8 @@
 
 import { create } from "zustand";
 import { nanoid } from "nanoid";
+import { moveLayer } from "@/lib/layer-order";
+import type { LayerMove } from "@/types/sync";
 import { BLOCKED_IMAGE_SRC, isSafeImageSource, withSafeImageSource } from "@/lib/image-source";
 import { ADMIN_OWNER_ID, isOwnedByViewer } from "@/lib/ownership";
 import type {
@@ -17,12 +19,13 @@ import type {
   Point,
 } from "@/types";
 
-export type SaveStatus = "idle" | "saving" | "saved" | "error";
+export type SaveStatus = "idle" | "saving" | "saved" | "error" | "unsaved";
 export type BoardRole = "admin" | "guest";
 
 interface BoardStore {
   elements: Record<string, CanvasElement>;
   order: string[];
+  layerMove: LayerMove | null;
   selectedIds: string[];
   viewport: { x: number; y: number; scale: number };
   tool: "select" | "sticky" | "text" | "rect" | "ellipse" | "circle" | "line" | "frame" | "comment" | "draw";
@@ -186,9 +189,17 @@ function withOwner(
   return ownerId ? ({ ...element, ownerId } as CanvasElement) : element;
 }
 
+function applyLayerMove(state: BoardStore, move: LayerMove): BoardStore | Partial<BoardStore> {
+  const element = state.elements[move.id];
+  if (!element || !isOwnedByViewer(element, state.role, state.guestId)) return state;
+  const order = moveLayer(state.order, move);
+  return order === state.order ? state : { order, layerMove: move };
+}
+
 export const useBoardStore = create<BoardStore>((set) => ({
   elements: {},
   order: [],
+  layerMove: null,
   selectedIds: [],
   viewport: { x: 0, y: 0, scale: 1 },
   tool: "select",
@@ -218,6 +229,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
       for (const comment of comments) commentMap[comment.id] = comment;
       return {
         boardId: id,
+        layerMove: null,
         boardTitle: title,
         elements: map,
         order,
@@ -579,39 +591,20 @@ export const useBoardStore = create<BoardStore>((set) => ({
     return id;
   },
 
-  bringToFront: (id) =>
-    set((state) => {
-      const order = state.order.filter((oid) => oid !== id);
-      if (!state.elements[id]) return state;
-      return { order: [...order, id] };
-    }),
-
-  sendToBack: (id) =>
-    set((state) => {
-      const order = state.order.filter((oid) => oid !== id);
-      if (!state.elements[id]) return state;
-      return { order: [id, ...order] };
-    }),
-
+  bringToFront: (id) => set((state) => applyLayerMove(state, { id, position: "front" })),
+  sendToBack: (id) => set((state) => applyLayerMove(state, { id, position: "back" })),
   bringForward: (id) =>
     set((state) => {
-      const idx = state.order.indexOf(id);
-      if (idx === -1 || idx === state.order.length - 1) return state;
-      const order = [...state.order];
-      const tmp = order[idx];
-      order[idx] = order[idx + 1];
-      order[idx + 1] = tmp;
-      return { order };
+      const index = state.order.indexOf(id);
+      const anchorId = state.order[index + 1];
+      if (index === -1 || !anchorId) return state;
+      return applyLayerMove(state, { id, position: "after", anchorId });
     }),
-
   sendBackward: (id) =>
     set((state) => {
-      const idx = state.order.indexOf(id);
-      if (idx <= 0) return state;
-      const order = [...state.order];
-      const tmp = order[idx];
-      order[idx] = order[idx - 1];
-      order[idx - 1] = tmp;
-      return { order };
+      const index = state.order.indexOf(id);
+      const anchorId = state.order[index - 1];
+      if (index <= 0 || !anchorId) return state;
+      return applyLayerMove(state, { id, position: "before", anchorId });
     }),
 }));

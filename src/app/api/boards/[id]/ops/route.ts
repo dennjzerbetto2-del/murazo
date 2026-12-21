@@ -1,7 +1,7 @@
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { boardPrincipalFromRequest } from "@/lib/board-auth";
 import { applyBoardOps } from "@/lib/db";
-import { isCanvasElement } from "@/lib/element-validation";
+import { isCanvasElement, isSafeElementId } from "@/lib/element-validation";
 import { isBoardComment } from "@/lib/comment-validation";
 import { publishBoardEvent } from "@/lib/board-events";
 import type { BoardOp, BoardOpsResponse } from "@/types/sync";
@@ -25,6 +25,13 @@ function isBoardOp(value: unknown): value is BoardOp {
         Array.isArray(op.order) &&
         op.order.length <= MAX_ORDER &&
         op.order.every((id) => typeof id === "string")
+      );
+    case "move":
+      return (
+        isSafeElementId(op.id) &&
+        (op.position === "front" || op.position === "back" ||
+          ((op.position === "before" || op.position === "after") &&
+            isSafeElementId(op.anchorId) && op.anchorId !== op.id))
       );
     case "title":
       return typeof op.title === "string" && op.title.length <= 500;

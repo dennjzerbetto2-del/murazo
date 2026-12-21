@@ -2,6 +2,7 @@ import type { CanvasElement } from "@/types";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { adminOnlyRejection } from "@/lib/board-auth";
 import { deleteBoard, getBoard, saveBoard } from "@/lib/db";
+import { publishBoardEvent } from "@/lib/board-events";
 import { isCanvasElement } from "@/lib/element-validation";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -49,6 +50,7 @@ export async function PUT(request: Request, { params }: Ctx) {
   });
 
   if (!saved) return Response.json({ error: "Board non trovata" }, { status: 404 });
+  if (saved.event) publishBoardEvent(id, saved.event);
   return Response.json({ ok: true, updatedAt: saved.updatedAt });
 }
 

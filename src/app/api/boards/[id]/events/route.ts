@@ -122,7 +122,7 @@ export async function GET(request: Request, { params }: Ctx) {
 
         let lastSent = since;
         const send = (event: BoardEvent) => {
-          if (closed || event.op.kind === "reset" || event.seq <= lastSent) return;
+          if (closed || event.seq <= lastSent) return;
           lastSent = event.seq;
           enqueue(formatEvent(event));
         };
@@ -145,12 +145,34 @@ export async function GET(request: Request, { params }: Ctx) {
           enqueue(formatEvent(event));
         };
 
-        // iscrizione prima del replay: nessun evento può cadere nel vuoto
+        // Iscrizione prima del replay: nessun evento può cadere nel vuoto.
         let live = false;
         const buffered: BoardEvent[] = [];
+        const flushBuffered = () => {
+          live = true;
+          buffered.splice(0).sort((a, b) => a.seq - b.seq).forEach(send);
+        };
+        const refreshSnapshot = async () => {
+          try {
+            const board = await getBoard(id);
+            if (!board) return close();
+            sendReset(board);
+            flushBuffered();
+          } catch {
+            close();
+          }
+        };
         unsubscribe = subscribeBoard(id, (event) => {
-          if (live) send(event);
-          else buffered.push(event);
+          if (!live) {
+            buffered.push(event);
+          } else if (event.op.kind === "reset" && event.seq <= lastSent) {
+            // Le pubblicazioni post-commit possono arrivare fuori ordine.
+            // Non scartare una sostituzione tardiva: usa uno snapshot corrente.
+            live = false;
+            void refreshSnapshot();
+          } else {
+            send(event);
+          }
         });
 
         // Il replay è asincrono (SQLite o PostgreSQL): l'iscrizione è già
@@ -162,15 +184,20 @@ export async function GET(request: Request, { params }: Ctx) {
             // dichiara un `since` più avanti del server, si manda uno snapshot.
             const replay = await listBoardOps(id, since, MAX_REPLAY_EVENTS + 1);
             const rev = await getBoardRev(id);
-            if (replay.length > MAX_REPLAY_EVENTS || since > rev) {
+            // Una sostituzione legacy annulla il replay incrementale precedente.
+            // Non trasmettere snapshot storici con contenuto poi rimosso.
+            if (
+              replay.length > MAX_REPLAY_EVENTS ||
+              since > rev ||
+              replay.some((event) => event.op.kind === "reset")
+            ) {
               const board = await getBoard(id);
               if (board) sendReset(board);
             } else {
               for (const event of compactReplay(replay)) send(event);
             }
 
-            live = true;
-            buffered.sort((a, b) => a.seq - b.seq).forEach(send);
+            flushBuffered();
 
             if (closed) return;
 

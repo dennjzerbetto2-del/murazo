@@ -1,19 +1,25 @@
 import type { BoardComment, BoardTimer, CanvasElement } from "@/types";
 
+/** Spostamento assoluto, ripetibile anche dopo una risposta HTTP persa. */
+export type LayerMove = { id: string } & (
+  | { position: "front" | "back" }
+  | { position: "before" | "after"; anchorId: string }
+);
+
 /** Operazione incrementale applicata a una board. */
 export type BoardOp =
   | { kind: "upsert"; element: CanvasElement }
   | { kind: "delete"; id: string }
   | { kind: "order"; order: string[] }
+  | ({ kind: "move" } & LayerMove)
   | { kind: "title"; title: string }
   | { kind: "timer"; timer: BoardTimer | null }
   | { kind: "comment_upsert"; comment: BoardComment; deletedReplyIds?: string[] }
   | { kind: "comment_delete"; id: string };
 
 /**
- * Snapshot completo inviato dal server quando il client è troppo indietro
- * nell'op log. Non viene mai accettato dalle API di scrittura né salvato in
- * `board_ops`: esiste solo nel flusso SSE.
+ * Snapshot completo prodotto dal server per il recupero SSE o per una
+ * sostituzione legacy. Non è accettato come operazione inviata dai client.
  */
 export interface BoardResetOp {
   kind: "reset";
