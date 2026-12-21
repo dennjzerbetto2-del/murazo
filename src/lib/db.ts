@@ -1,7 +1,8 @@
 import { nanoid } from "nanoid";
+import { moveLayer } from "@/lib/layer-order";
 import type { BoardComment, BoardTimer, CanvasElement, CommentAuthor, CommentReply } from "@/types";
 import type { BoardDetail, BoardSummary, CreatedSession, SessionInfo, TemplateDetail, TemplateSummary } from "@/types/api";
-import type { BoardEvent, BoardOp } from "@/types/sync";
+import type { BoardEvent, BoardEventOp, BoardOp } from "@/types/sync";
 import type { DbDriver, DbExecutor, DbRow, SqlParam } from "@/lib/db-driver";
 import { instantiateTemplateAt } from "@/lib/template-elements";
 import { createSessionToken, hashSessionToken, sessionTokenMatches } from "@/lib/session-token";
@@ -119,63 +120,63 @@ function parseTimer(raw: unknown): BoardTimer | null {
   }
 }
 
+async function readBoard(db: DbExecutor, id: string): Promise<BoardDetail | null> {
+  const row = await db.get<DbRow>(
+    "SELECT id, title, viewport, timer, created_at, updated_at FROM boards WHERE id = ?",
+    [id]
+  );
+  if (!row) return null;
+
+  // `rev` va letto prima degli elementi: se un'operazione arriva nel mezzo,
+  // gli elementi la includono già e il replay da `rev` è idempotente.
+  const revRow = await db.get<DbRow>(
+    "SELECT COALESCE(MAX(seq), 0) AS rev FROM board_ops WHERE board_id = ?",
+    [id]
+  );
+  const rev = Number(revRow?.rev ?? 0);
+
+  const elementRows = await db.all<DbRow>(
+    "SELECT data FROM elements WHERE board_id = ? ORDER BY z ASC",
+    [id]
+  );
+
+  const commentRows = await db.all<DbRow>(
+    "SELECT data FROM comments WHERE board_id = ? ORDER BY created_at ASC, id ASC",
+    [id]
+  );
+  const comments: BoardComment[] = [];
+  for (const commentRow of commentRows) {
+    try {
+      comments.push(JSON.parse(String(commentRow.data)) as BoardComment);
+    } catch {
+      /* commento corrotto: si ignora */
+    }
+  }
+
+  let viewport = { x: 0, y: 0, scale: 1 };
+  try {
+    viewport = JSON.parse(String(row.viewport));
+  } catch {
+    /* valore corrotto: si riparte dal default */
+  }
+
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    viewport,
+    elements: elementRows.map((r) => JSON.parse(String(r.data)) as CanvasElement),
+    timer: parseTimer(row.timer),
+    comments,
+    rev,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
 export async function getBoard(id: string): Promise<BoardDetail | null> {
   const driver = await getDbDriver();
-
-  // lettura in una sola transazione: revisione, elementi e commenti
-  // appartengono allo stesso snapshot anche con PostgreSQL
-  return driver.read(async (db) => {
-    const row = await db.get<DbRow>(
-      "SELECT id, title, viewport, timer, created_at, updated_at FROM boards WHERE id = ?",
-      [id]
-    );
-    if (!row) return null;
-
-    // `rev` va letto prima degli elementi: se un'operazione arriva nel mezzo,
-    // gli elementi la includono già e il replay da `rev` è idempotente.
-    const revRow = await db.get<DbRow>(
-      "SELECT COALESCE(MAX(seq), 0) AS rev FROM board_ops WHERE board_id = ?",
-      [id]
-    );
-    const rev = Number(revRow?.rev ?? 0);
-
-    const elementRows = await db.all<DbRow>(
-      "SELECT data FROM elements WHERE board_id = ? ORDER BY z ASC",
-      [id]
-    );
-
-    const commentRows = await db.all<DbRow>(
-      "SELECT data FROM comments WHERE board_id = ? ORDER BY created_at ASC, id ASC",
-      [id]
-    );
-    const comments: BoardComment[] = [];
-    for (const commentRow of commentRows) {
-      try {
-        comments.push(JSON.parse(String(commentRow.data)) as BoardComment);
-      } catch {
-        /* commento corrotto: si ignora */
-      }
-    }
-
-    let viewport = { x: 0, y: 0, scale: 1 };
-    try {
-      viewport = JSON.parse(String(row.viewport));
-    } catch {
-      /* valore corrotto: si riparte dal default */
-    }
-
-    return {
-      id: String(row.id),
-      title: String(row.title),
-      viewport,
-      elements: elementRows.map((r) => JSON.parse(String(r.data)) as CanvasElement),
-      timer: parseTimer(row.timer),
-      comments,
-      rev,
-      createdAt: Number(row.created_at),
-      updatedAt: Number(row.updated_at),
-    };
-  });
+  // Revisione, elementi e commenti devono appartenere allo stesso snapshot.
+  return driver.read((db) => readBoard(db, id));
 }
 
 /** Ultimo `seq` dell'op log per la board (0 se non ci sono operazioni). */
@@ -222,12 +223,12 @@ export async function saveBoard(
     viewport?: { x: number; y: number; scale: number };
     elements?: CanvasElement[];
   }
-): Promise<BoardDetail | null> {
+): Promise<{ updatedAt: number; event: BoardEvent | null } | null> {
   const driver = await getDbDriver();
-  const saved = await driver.transaction(async (db) => {
+  return driver.transaction(async (db) => {
     await lockBoard(db, id);
     const exists = await db.get<DbRow>("SELECT 1 AS ok FROM boards WHERE id = ?", [id]);
-    if (!exists) return false;
+    if (!exists) return null;
 
     const now = Date.now();
     if (typeof payload.title === "string") {
@@ -256,11 +257,26 @@ export async function saveBoard(
       }
 
       await db.run("DELETE FROM elements WHERE board_id = ?", [id]);
-      await db.run("DELETE FROM element_tombstones WHERE board_id = ?", [id]);
+      const replacementIds = new Set(payload.elements.map((element) => element.id));
+      for (const row of existingRows) {
+        const previousId = String(row.id);
+        if (replacementIds.has(previousId)) continue;
+        await db.run(
+          `INSERT INTO element_tombstones (board_id, id, deleted_at) VALUES (?, ?, ?)
+           ON CONFLICT (board_id, id) DO UPDATE SET deleted_at = excluded.deleted_at`,
+          [id, previousId, now]
+        );
+      }
+
       for (let index = 0; index < payload.elements.length; index++) {
         const el = payload.elements[index];
         const ownerId = previousOwners.get(el.id) ?? ADMIN_OWNER_ID;
         const element = { ...el, ownerId } as CanvasElement;
+        // L'admin può ripristinare esplicitamente un id; non tocca gli altri tombstone.
+        await db.run("DELETE FROM element_tombstones WHERE board_id = ? AND id = ?", [
+          id,
+          el.id,
+        ]);
         await db.run(
           "INSERT INTO elements (board_id, id, type, data, z) VALUES (?, ?, ?, ?, ?)",
           [id, element.id, element.type, JSON.stringify(element), index]
@@ -268,10 +284,29 @@ export async function saveBoard(
       }
     }
     await db.run("UPDATE boards SET updated_at = ? WHERE id = ?", [now, id]);
-    return true;
-  });
+    // La viewport rimane locale: una sua modifica non produce un evento.
+    if (typeof payload.title !== "string" && !Array.isArray(payload.elements)) {
+      return { updatedAt: now, event: null };
+    }
 
-  return saved ? getBoard(id) : null;
+    const snapshot = await readBoard(db, id);
+    if (!snapshot) throw new Error("Impossibile leggere la board sostituita");
+    const op: BoardEventOp = {
+      kind: "reset",
+      elements: snapshot.elements,
+      order: snapshot.elements.map((element) => element.id),
+      title: snapshot.title,
+      timer: snapshot.timer,
+      comments: snapshot.comments,
+    };
+    const clientId = "__server__";
+    const inserted = await db.get<DbRow>(
+      "INSERT INTO board_ops (board_id, client_id, op, created_at) VALUES (?, ?, ?, ?) RETURNING seq",
+      [id, clientId, JSON.stringify(op), now]
+    );
+    if (!inserted) throw new Error("Impossibile registrare il salvataggio legacy");
+    return { updatedAt: now, event: { seq: Number(inserted.seq), clientId, op } };
+  });
 }
 
 export async function deleteBoard(id: string): Promise<boolean> {
@@ -593,6 +628,33 @@ async function applyOpToDb(
       }
       return { op, ignored: false };
     }
+    case "move": {
+      const existing = await readElementRow(db, boardId, op.id);
+      if (existing && !canModifyElement(principal, existing)) throw new ForbiddenOpError();
+      const rows = await db.all<DbRow>(
+        "SELECT id, z FROM elements WHERE board_id = ? ORDER BY z ASC, id ASC",
+        [boardId]
+      );
+      const order = rows.map((row) => String(row.id));
+      const next = moveLayer(order, op);
+      if (next !== order) {
+        const oldPositions = new Map(rows.map((row) => [String(row.id), Number(row.z)]));
+        const changed = next.flatMap((id, index) =>
+          oldPositions.get(id) === index ? [] : [{ id, index }]
+        );
+        // Mantiene basso il numero dei parametri e riduce i round trip su PostgreSQL.
+        for (let i = 0; i < changed.length; i += 200) {
+          const chunk = changed.slice(i, i + 200);
+          await db.run(
+            `UPDATE elements SET z = CASE id ${chunk.map(() => "WHEN ? THEN CAST(? AS INTEGER)").join(" ")} END
+             WHERE board_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
+            [...chunk.flatMap(({ id, index }) => [id, index]), boardId, ...chunk.map(({ id }) => id)]
+          );
+        }
+      }
+      // Il log e SSE restano compatibili: tutti ricevono l'ordine canonico.
+      return { op: { kind: "order", order: next }, ignored: false };
+    }
     case "timer":
       // il timer condiviso è una prerogativa dell'amministratore
       if (principal.kind !== "admin") throw new ForbiddenOpError();
@@ -807,7 +869,7 @@ export async function listBoardOps(
       events.push({
         seq: Number(row.seq),
         clientId: String(row.client_id),
-        op: JSON.parse(String(row.op)) as BoardOp,
+        op: JSON.parse(String(row.op)) as BoardEventOp,
       });
     } catch {
       /* operazione corrotta: si ignora */

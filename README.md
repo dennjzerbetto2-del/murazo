@@ -60,7 +60,10 @@ Apri [http://localhost:3000](http://localhost:3000) e accedi con la password amm
 | `corepack yarn build` | Build di produzione |
 | `corepack yarn start` | Avvia la build di produzione |
 | `corepack yarn lint` | Esegue ESLint |
-| `npx tsc --noEmit` | Controllo dei tipi TypeScript |
+| `corepack yarn typecheck` | Genera i tipi Next.js e controlla TypeScript |
+| `corepack yarn test` | Esegue i test di regressione con SQLite temporaneo |
+
+GitHub Actions esegue i test, il controllo dei tipi e la build su ogni pull request e sui push a `main`. Il lockfile di riferimento è `yarn.lock`.
 
 ## Configurazione
 
@@ -123,7 +126,7 @@ I file `.env*` sono ignorati da Git.
 | `GET` | `/api/boards` | Elenco delle board (solo admin) |
 | `POST` | `/api/boards` | Crea una board (solo admin) |
 | `GET` | `/api/boards/[id]` | Dettaglio board con elementi, commenti, viewport, timer e `rev` |
-| `PUT` | `/api/boards/[id]` | Salvataggio legacy dell'intera board (solo admin) |
+| `PUT` | `/api/boards/[id]` | Salvataggio legacy dell'intera board con aggiornamento realtime (solo admin) |
 | `DELETE` | `/api/boards/[id]` | Elimina una board (solo admin) |
 | `POST` | `/api/boards/[id]/ops` | Invia un batch di operazioni incrementali (richiede token admin o ospite) |
 | `GET` | `/api/boards/[id]/events` | Stream SSE delle operazioni (`?since=` o `Last-Event-ID`) |

@@ -50,7 +50,7 @@ Use Corepack: `yarn` is not installed globally, the project pins `yarn@1.22.22`.
 - Node.js 24+ is required by `node:sqlite` (the default driver). With PostgreSQL both board data and uploaded images live remotely; legacy upload files on disk are only a read fallback and migration source.
 - The SSE fan-out lives in process memory (`src/lib/board-events.ts`): it assumes a **single Node instance**. Multiple instances would need an external pub/sub and would break cross-instance broadcasts.
 - `board_ops` grows over time (every drag batch is recorded); there is no compaction/snapshot job yet. Add one before very large boards or long-running sessions.
-- The legacy `PUT /api/boards/[id]` still replaces all elements and bypasses the op log. The UI no longer uses it; don't reintroduce it for normal saves.
+- The legacy `PUT /api/boards/[id]` can replace all elements and records a server snapshot in the op log. The UI no longer uses it; don't reintroduce it for normal saves.
 - There is no user account system: admin access is a single shared password (`MURAZO_ADMIN_PASSWORD`, default `admin`) and guests are anonymous identities in `localStorage`. Anyone who knows a board id can read it. The admin password must be changed for any non-local deployment.
 - Element ownership lives in the element JSON (`ownerId`), not in a database column. `src/lib/ownership.ts` is the shared (client-safe) source of truth; `src/lib/board-auth.ts` resolves admin/guest principals on the server. Do not trust a client-supplied `ownerId`: `applyBoardOps` overwrites it.
 - `data/` (SQLite database and uploads) and `.env*` are gitignored. Never commit them.
