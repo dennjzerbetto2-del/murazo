@@ -39,9 +39,17 @@ test("accesso Google per singola board, revoca SSE e ripristino", async (t) => {
     body: JSON.stringify({ googleOnly }),
   }), ctx);
 
+  const { GET: index } = await import("../src/app/api/boards/route.ts");
+  const adminList = async () => (await index(new Request("http://localhost/api/boards", {
+    headers: { Authorization: `Bearer ${createAdminToken()}` },
+  }))).json();
+
   delete process.env.MURAZO_GOOGLE_CLIENT_ID;
+  assert.equal((await adminList()).googleConfigured, false);
+  assert.equal((await readBoard(request, ctx)).status, 200);
   assert.equal((await toggle(true)).status, 503);
   process.env.MURAZO_GOOGLE_CLIENT_ID = "test-client";
+  assert.equal((await adminList()).googleConfigured, true);
   assert.equal((await toggle(true, false)).status, 401);
   const reader = (await openEvents(request, ctx)).body.getReader();
   await reader.read();
@@ -70,6 +78,11 @@ test("accesso Google per singola board, revoca SSE e ripristino", async (t) => {
   assert.equal(response.status, 204);
   const cookie = response.headers.get("set-cookie").split(";")[0];
   assert.equal((await readBoard(new Request(url(id), { headers: { cookie } }), ctx)).status, 200);
+  process.env.MURAZO_GOOGLE_CLIENT_ID = "  ";
+  const list = await adminList();
+  assert.equal(list.googleConfigured, false);
+  assert.equal(list.boards.find(b => b.id === id).googleOnly, true);
+  assert.equal((await readBoard(request, ctx)).status, 401);
   assert.equal((await toggle(false)).status, 200);
   assert.equal((await readBoard(request, ctx)).status, 200);
 });

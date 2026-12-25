@@ -12,10 +12,9 @@ function adminAuth(token: string): HeadersInit {
   return { Authorization: `Bearer ${token}` };
 }
 
-export async function fetchBoards(token: string): Promise<BoardSummary[]> {
+export async function fetchBoards(token: string) {
   const res = await fetch("/api/boards", { cache: "no-store", headers: adminAuth(token) });
-  const data = await json<{ boards: BoardSummary[] }>(res);
-  return data.boards;
+  return json<{ boards: BoardSummary[]; googleConfigured: boolean }>(res);
 }
 
 export async function createBoard(token: string, title?: string): Promise<BoardDetail> {

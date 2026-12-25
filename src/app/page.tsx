@@ -32,6 +32,7 @@ function formatDate(timestamp: number): string {
 
 export default function Home() {
   const router = useRouter();
+  const [googleConfigured, setGoogleConfigured] = useState(false);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [templates, setTemplates] = useState<TemplateSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -114,7 +115,8 @@ export default function Home() {
         fetchBoards(adminToken),
         fetchTemplates(),
       ]);
-      setBoards(list);
+      setBoards(list.boards);
+      setGoogleConfigured(list.googleConfigured);
       setTemplates(templateList);
       setError(null);
     } catch {
@@ -267,7 +269,7 @@ export default function Home() {
           </form>
 
           <p className="mt-4 text-center text-xs leading-relaxed text-neutral-500">
-            Apri il link della board per partecipare. Alcune board richiedono un account Google.
+            Apri il link della board per partecipare.
           </p>
         </div>
       </div>
@@ -412,7 +414,7 @@ export default function Home() {
                 <li key={board.id} className="group relative">
                   <Link
                     href={`/board/${board.id}`}
-                    className="block h-full rounded-2xl border border-neutral-200 bg-white p-4 pb-14 shadow-sm hover:shadow-md hover:border-neutral-300 transition"
+                    className={`block h-full rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm hover:shadow-md hover:border-neutral-300 transition ${googleConfigured || board.googleOnly ? "pb-14" : ""}`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <h2 className="text-sm font-semibold text-neutral-900 line-clamp-2 pr-7">{board.title}</h2>
@@ -425,20 +427,22 @@ export default function Home() {
                       <span>{formatDate(board.updatedAt)}</span>
                     </div>
                   </Link>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={board.googleOnly}
-                    aria-label={`Solo account Google per ${board.title}`}
-                    disabled={savingAccess !== null}
-                    onClick={() => void toggleAccess(board)}
-                    className="absolute bottom-3 left-4 flex items-center gap-2 text-xs text-neutral-700 py-1 cursor-pointer disabled:opacity-60"
-                  >
-                    <span className={`flex w-8 rounded-full p-0.5 ${board.googleOnly ? "bg-neutral-900 justify-end" : "bg-neutral-300"}`}>
-                      <span className="size-4 bg-white rounded-full shadow-sm" />
-                    </span>
-                    Solo account Google
-                  </button>
+                  {(googleConfigured || board.googleOnly) && (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={board.googleOnly}
+                      aria-label={`Solo account Google per ${board.title}`}
+                      disabled={savingAccess !== null}
+                      onClick={() => void toggleAccess(board)}
+                      className="absolute bottom-3 left-4 flex items-center gap-2 text-xs text-neutral-700 py-1 cursor-pointer disabled:opacity-60"
+                    >
+                      <span className={`flex w-8 rounded-full p-0.5 ${board.googleOnly ? "bg-neutral-900 justify-end" : "bg-neutral-300"}`}>
+                        <span className="size-4 bg-white rounded-full shadow-sm" />
+                      </span>
+                      Solo account Google
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleDelete(board)}

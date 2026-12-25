@@ -53,7 +53,9 @@ corepack yarn dev
 
 Apri [http://localhost:3000](http://localhost:3000) e accedi con la password amministratore (default `admin`, configurabile con `MURAZO_ADMIN_PASSWORD`). Gli ospiti possono aprire le board pubbliche con il link.
 
-### Accesso con Google
+### Accesso con Google (facoltativo)
+
+Murazo funziona senza configurare Google. Se `MURAZO_GOOGLE_CLIENT_ID` è assente o vuota, le board pubbliche non mostrano il selettore. Le board già protette restano bloccate finché si ripristina la configurazione o l’admin disattiva la restrizione.
 
 Crea un [client OAuth di tipo applicazione web](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid) e registra le origini JavaScript autorizzate (ad esempio `https://murazo.onrender.com` e `http://localhost:3000`). Imposta `MURAZO_GOOGLE_CLIENT_ID` sul server con l’ID client e riavvia il servizio. In produzione usa HTTPS. Non serve un client secret.
 

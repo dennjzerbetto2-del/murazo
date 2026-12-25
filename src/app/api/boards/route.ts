@@ -1,4 +1,4 @@
-import { boardAccess } from "@/lib/google-access";
+import { boardAccess, googleClientId } from "@/lib/google-access";
 import { nanoid } from "nanoid";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { adminOnlyRejection } from "@/lib/board-auth";
@@ -10,7 +10,7 @@ export async function GET(request: Request) {
 
   // riferimento esplicito alla request: la risposta è sempre dinamica
   void new URL(request.url);
-  return Response.json({ boards: await listBoards() });
+  return Response.json({ boards: await listBoards(), googleConfigured: Boolean(googleClientId()) });
 }
 
 export async function POST(request: Request) {
