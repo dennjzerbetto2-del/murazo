@@ -1,3 +1,4 @@
+import { boardAccess } from "@/lib/google-access";
 import { nanoid } from "nanoid";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { adminOnlyRejection } from "@/lib/board-auth";
@@ -30,6 +31,8 @@ export async function POST(request: Request) {
       : "Board senza titolo";
 
   if (await boardExists(id)) {
+    const access = await boardAccess(request, id);
+    if (access.rejection) return access.rejection;
     return Response.json(await getBoard(id));
   }
 

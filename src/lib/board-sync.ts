@@ -411,6 +411,7 @@ export function startBoardSync(boardId: string, since: number, token: string): (
         applyingRemote = false;
       }
     };
+    source.addEventListener("access", () => window.location.reload());
     // EventSource si riconnette da solo inviando Last-Event-ID: il server
     // riprende dal `seq` corretto senza duplicare gli eventi.
   };

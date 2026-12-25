@@ -1,3 +1,4 @@
+import { boardAccess } from "@/lib/google-access";
 import { nanoid } from "nanoid";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { boardPrincipalFromRequest } from "@/lib/board-auth";
@@ -69,6 +70,8 @@ export async function POST(request: Request, { params }: Ctx) {
 
   const hideTexts = (body as { hideTexts?: unknown } | null)?.hideTexts === true;
   const { id } = await params;
+  const access = await boardAccess(request, id);
+  if (access.rejection) return access.rejection;
   const now = Date.now();
   const timer: BoardTimer = {
     id: nanoid(),
@@ -97,6 +100,8 @@ export async function DELETE(request: Request, { params }: Ctx) {
   if (principal instanceof Response) return principal;
 
   const { id } = await params;
+  const access = await boardAccess(request, id);
+  if (access.rejection) return access.rejection;
   const result = await applyBoardOps(id, TIMER_CLIENT_ID, [{ kind: "timer", timer: null }], principal);
   const rejection = resultRejection(result);
   if (rejection) return rejection;

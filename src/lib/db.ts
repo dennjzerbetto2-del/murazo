@@ -79,10 +79,25 @@ async function lockBoard(tx: DbExecutor, boardId: string) {
 
 /* ------------------------------- boards ------------------------------- */
 
+export async function requiresGoogle(id: string) {
+  const db = await getDbDriver();
+  const row = await db.get("SELECT google_only FROM boards WHERE id = ?", [id]);
+  return Number(row?.google_only) === 1;
+}
+
+export async function setGoogleOnly(id: string, enabled: boolean) {
+  const db = await getDbDriver();
+  return db.transaction(async (tx) => {
+    await lockBoard(tx, id);
+    const result = await tx.run("UPDATE boards SET google_only = ? WHERE id = ?", [enabled ? 1 : 0, id]);
+    return result.changes > 0;
+  });
+}
+
 export async function listBoards(): Promise<BoardSummary[]> {
   const db = await getDbDriver();
   const rows = await db.all<DbRow>(
-    `SELECT b.id, b.title, b.created_at, b.updated_at,
+    `SELECT b.id, b.google_only, b.title, b.created_at, b.updated_at,
             (SELECT COUNT(*) FROM elements e WHERE e.board_id = b.id) AS element_count
      FROM boards b
      ORDER BY b.updated_at DESC`
@@ -91,6 +106,7 @@ export async function listBoards(): Promise<BoardSummary[]> {
   return rows.map((r) => ({
     id: String(r.id),
     title: String(r.title),
+    googleOnly: Number(r.google_only) === 1,
     elementCount: Number(r.element_count ?? 0),
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),

@@ -1,3 +1,4 @@
+import { boardAccess } from "@/lib/google-access";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { authenticateBoardCursor, updateBoardCursor } from "@/lib/board-cursor-presence";
 import { isCursorPoint, isCursorSessionId } from "@/lib/board-cursor-protocol";
@@ -47,6 +48,8 @@ export async function POST(request: Request, { params }: Ctx) {
     return Response.json({ error: "Cursore non valido" }, { status: 400 });
   }
   const { id } = await params;
+  const access = await boardAccess(request, id);
+  if (access.rejection) return access.rejection;
   const session = await authenticateBoardCursor(id, sessionId, token);
   if (!session) return Response.json({ error: "Sessione non trovata" }, { status: 404 });
 

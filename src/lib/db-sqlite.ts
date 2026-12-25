@@ -112,6 +112,9 @@ function ensureSchema(db: SqliteDatabase) {
 
   // migrazione per i database creati prima dell'introduzione del timer
   const boardColumns = db.prepare("PRAGMA table_info(boards)").all() as DbRow[];
+  if (!boardColumns.some((column) => String(column.name) === "google_only")) {
+    db.exec("ALTER TABLE boards ADD COLUMN google_only INTEGER NOT NULL DEFAULT 0");
+  }
   if (!boardColumns.some((column) => String(column.name) === "timer")) {
     db.exec("ALTER TABLE boards ADD COLUMN timer TEXT");
   }

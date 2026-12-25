@@ -1,5 +1,6 @@
 "use client";
 
+import GoogleAccess from "@/components/ui/GoogleAccess";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import CanvasBoard from "@/components/canvas/CanvasBoard";
@@ -16,6 +17,7 @@ import { useBoardStore } from "@/store/useBoardStore";
 import {
   createBoardWithId,
   createSession,
+  GoogleRequired,
   fetchBoard,
   fetchSessions,
   heartbeatSession,
@@ -88,6 +90,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   const selectedIds = useBoardStore((s) => s.selectedIds);
   const removeElement = useBoardStore((s) => s.removeElement);
 
+  const [googleId, setGoogleId] = useState<string | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [loadedBoardId, setLoadedBoardId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -135,6 +138,7 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   useEffect(() => {
     if (!boardId) return;
     let cancelled = false;
+    setGoogleId(null);
     setStatus("loading");
     setLoadedBoardId(null);
     boardRevRef.current = 0;
@@ -167,8 +171,10 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
         boardRevRef.current = board.rev;
         setLoadedBoardId(boardId);
         setStatus("ready");
-      } catch {
-        if (!cancelled) setStatus("error");
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof GoogleRequired) setGoogleId(error.clientId);
+        else setStatus("error");
       }
     })();
 
@@ -286,6 +292,8 @@ export default function BoardView({ boardId }: { boardId: string | null }) {
   }, [selectedIds, removeElement]);
 
   /* -------------------------------- render -------------------------------- */
+
+  if (googleId !== null) return <GoogleAccess clientId={googleId} />;
 
   if (status === "error") {
     return (

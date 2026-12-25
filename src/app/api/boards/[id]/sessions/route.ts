@@ -1,3 +1,4 @@
+import { boardAccess } from "@/lib/google-access";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { boardExists, createSession, listActiveSessions } from "@/lib/db";
 import { normalizeAvatar, normalizeName } from "@/lib/session-profile";
@@ -7,6 +8,8 @@ type Ctx = { params: Promise<{ id: string }> };
 export async function GET(request: Request, { params }: Ctx) {
   void new URL(request.url);
   const { id } = await params;
+  const access = await boardAccess(request, id);
+  if (access.rejection) return access.rejection;
   if (!(await boardExists(id))) {
     return Response.json({ error: "Board non trovata" }, { status: 404 });
   }
@@ -20,6 +23,8 @@ export async function POST(request: Request, { params }: Ctx) {
   if (invalidType) return invalidType;
 
   const { id } = await params;
+  const access = await boardAccess(request, id);
+  if (access.rejection) return access.rejection;
   if (!(await boardExists(id))) {
     return Response.json({ error: "Board non trovata" }, { status: 404 });
   }

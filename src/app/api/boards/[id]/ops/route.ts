@@ -1,3 +1,4 @@
+import { boardAccess } from "@/lib/google-access";
 import { HISTORY_CLIENT_PREFIX } from "@/lib/board-history";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { boardPrincipalFromRequest } from "@/lib/board-auth";
@@ -82,6 +83,8 @@ export async function POST(request: Request, { params }: Ctx) {
   }
 
   const { id } = await params;
+  const access = await boardAccess(request, id);
+  if (access.rejection) return access.rejection;
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object") {
     return Response.json({ error: "Payload non valido" }, { status: 400 });

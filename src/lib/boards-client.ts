@@ -27,8 +27,15 @@ export async function createBoard(token: string, title?: string): Promise<BoardD
   return json<BoardDetail>(res);
 }
 
+export class GoogleRequired extends Error {
+  constructor(readonly clientId: string) {
+    super("Accesso Google richiesto");
+  }
+}
+
 export async function fetchBoard(id: string): Promise<BoardDetail | null> {
   const res = await fetch(`/api/boards/${id}`, { cache: "no-store" });
+  if (res.status === 401) throw new GoogleRequired((await res.json()).googleClientId);
   if (res.status === 404) return null;
   return json<BoardDetail>(res);
 }

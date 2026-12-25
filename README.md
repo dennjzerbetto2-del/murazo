@@ -18,7 +18,7 @@ Murazo è una whiteboard collaborativa ispirata a Miro, costruita con Next.js, R
 - **Annulla/Ripeti sulla board** per spostamenti, testo e post-it. Usa `Ctrl/Cmd + Z` e `Ctrl/Cmd + Shift + Z`. Non sovrascrive una modifica concorrente allo stesso campo; il disegno a mano libera mantiene la propria cronologia.
 - **Immagini**: upload, incolla dagli appunti (`Ctrl/Cmd + V`), copia negli appunti (`Ctrl/Cmd + C`), ridimensionamento e spostamento; i file sono salvati nel database.
 - **Presenza**: elenco delle sessioni attive sulla board e cursori live con nome e colore. I cursori non vengono salvati nella board.
-- **Permessi**: l'amministratore crea le board e può modificare qualsiasi elemento; gli ospiti entrano dal link senza autenticazione e possono creare, modificare ed eliminare solo i propri elementi.
+- **Permessi**: l'amministratore crea le board e può modificare qualsiasi elemento; per impostazione predefinita gli ospiti entrano dal link senza autenticazione e possono creare, modificare ed eliminare solo i propri elementi.
 - **Copia e incolla di elementi**: chiunque può copiare un elemento presente sulla board (anche di un altro ospite) e incollarlo come nuova copia di cui diventa proprietario.
 - **Selezione multipla** con trasformazione, riordino dei livelli, eliminazione con `Delete`/`Backspace`.
 - **Esportazione** della board in SVG (vettoriale) e PDF (una pagina, con immagini incluse) dal menu in alto.
@@ -51,7 +51,13 @@ corepack yarn install
 corepack yarn dev
 ```
 
-Apri [http://localhost:3000](http://localhost:3000) e accedi con la password amministratore (default `admin`, configurabile con `MURAZO_ADMIN_PASSWORD`). Gli ospiti ricevono il link di una board e non devono accedere.
+Apri [http://localhost:3000](http://localhost:3000) e accedi con la password amministratore (default `admin`, configurabile con `MURAZO_ADMIN_PASSWORD`). Gli ospiti possono aprire le board pubbliche con il link.
+
+### Accesso con Google
+
+Crea un [client OAuth di tipo applicazione web](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid) e registra le origini JavaScript autorizzate (ad esempio `https://murazo.onrender.com` e `http://localhost:3000`). Imposta `MURAZO_GOOGLE_CLIENT_ID` sul server con l’ID client e riavvia il servizio. In produzione usa HTTPS. Non serve un client secret.
+
+Nella lista delle board, attiva **Solo account Google** sulla singola scheda. L’editor richiede un account Google anche all’admin. Il server verifica il token Google e lo conserva in un cookie HttpOnly fino alla scadenza, poi richiede un nuovo accesso. I permessi degli elementi restano legati all’identità Murazo del browser. L’admin può sempre disattivare il vincolo dalla lista. Le board protette non sono disponibili tramite strumenti e risorse di dettaglio MCP. I template già pubblicati e gli URL diretti delle immagini restano pubblici.
 
 ## Script
 
@@ -126,6 +132,8 @@ I file `.env*` sono ignorati da Git.
 | `POST` | `/api/guests` | Crea o riconferma l'identità anonima di un ospite |
 | `GET` | `/api/boards` | Elenco delle board (solo admin) |
 | `POST` | `/api/boards` | Crea una board (solo admin) |
+| `POST` | `/api/google` | Verifica la credenziale Google e imposta il cookie |
+| `PATCH` | `/api/boards/[id]` | Imposta `googleOnly` (booleano, solo admin) |
 | `GET` | `/api/boards/[id]` | Dettaglio board con elementi, commenti, viewport, timer e `rev` |
 | `PUT` | `/api/boards/[id]` | Salvataggio legacy dell'intera board con aggiornamento realtime (solo admin) |
 | `DELETE` | `/api/boards/[id]` | Elimina una board (solo admin) |

@@ -42,3 +42,9 @@ export function publishBoardEvent(boardId: string, event: BoardEvent): void {
     }
   }
 }
+
+declare global {
+  var __murazoAccessEvents: EventTarget | undefined;
+}
+
+export const accessEvents = globalThis.__murazoAccessEvents ??= new EventTarget();

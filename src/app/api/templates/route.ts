@@ -1,3 +1,4 @@
+import { boardAccess } from "@/lib/google-access";
 import type { CanvasElement } from "@/types";
 import { crossOriginRejection, jsonContentTypeRejection } from "@/lib/api-security";
 import { adminOnlyRejection } from "@/lib/board-auth";
@@ -29,6 +30,8 @@ export async function POST(request: Request) {
   let defaultTitle = "Template senza titolo";
 
   if (typeof body.boardId === "string" && body.boardId.trim()) {
+    const access = await boardAccess(request, body.boardId);
+    if (access.rejection) return access.rejection;
     const board = await getBoard(body.boardId);
     if (!board) return Response.json({ error: "Board non trovata" }, { status: 404 });
     elements = board.elements;

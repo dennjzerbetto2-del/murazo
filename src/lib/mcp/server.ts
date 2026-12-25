@@ -4,6 +4,7 @@ import type { BoardEvent, BoardOp } from "@/types/sync";
 import type { BoardPrincipal } from "@/lib/ownership";
 import { publishBoardEvent } from "@/lib/board-events";
 import {
+  requiresGoogle,
   applyBoardOps,
   boardExists,
   createBoard,
@@ -1212,6 +1213,10 @@ export async function callTool(
   }
 
   try {
+    if (typeof args.boardId === "string" && (await requiresGoogle(args.boardId) ||
+        (args.boardId !== args.boardId.trim() && await requiresGoogle(args.boardId.trim())))) {
+      return fail("Questa board richiede l’accesso Google nell’editor");
+    }
     return await tool.handler(args, context);
   } catch (error) {
     if (error instanceof ToolError) return fail(error.message);
@@ -1332,7 +1337,7 @@ export async function readResource(
   }
 
   if (kind === "board") {
-    const board = await getBoard(id);
+    const board = await requiresGoogle(id) ? null : await getBoard(id);
     if (!board) {
       throw new JsonRpcError(
         JsonRpcErrorCode.ResourceNotFound,

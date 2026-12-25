@@ -1,7 +1,8 @@
+import { boardAccess } from "@/lib/google-access";
 import { boardExists, getBoard, getBoardRev, listBoardOps } from "@/lib/db";
 import { subscribeBoardCursors } from "@/lib/board-cursor-presence";
 import { CURSOR_EVENT_NAME } from "@/lib/board-cursor-protocol";
-import { subscribeBoard } from "@/lib/board-events";
+import { accessEvents, subscribeBoard } from "@/lib/board-events";
 import type { BoardDetail } from "@/types/api";
 import type { BoardEvent } from "@/types/sync";
 
@@ -68,6 +69,8 @@ function compactReplay(events: BoardEvent[]): BoardEvent[] {
 
 export async function GET(request: Request, { params }: Ctx) {
   const { id } = await params;
+  const access = await boardAccess(request, id);
+  if (access.rejection) return access.rejection;
   if (!(await boardExists(id))) {
     return Response.json({ error: "Board non trovata" }, { status: 404 });
   }
@@ -96,6 +99,8 @@ export async function GET(request: Request, { params }: Ctx) {
         const close = () => {
           if (closed) return;
           closed = true;
+          accessEvents.removeEventListener(id, revoke);
+          if (expiry) clearTimeout(expiry);
           if (ping) clearInterval(ping);
           unsubscribe?.();
           unsubscribeCursors?.();
@@ -123,6 +128,15 @@ export async function GET(request: Request, { params }: Ctx) {
             close();
           }
         };
+
+        const revoke = () => {
+          enqueue(encoder.encode("event: access\ndata: login\n\n"));
+          close();
+        };
+        accessEvents.addEventListener(id, revoke);
+        const expiry = Number.isFinite(access.expires)
+          ? setTimeout(revoke, Math.max(0, access.expires - Date.now()))
+          : null;
 
         let lastSent = since;
         const send = (event: BoardEvent) => {
@@ -183,6 +197,8 @@ export async function GET(request: Request, { params }: Ctx) {
         // attiva, quindi gli eventi nel frattempo restano in `buffered`.
         const initialize = async () => {
           try {
+            // Copre un cambio di accesso tra il controllo iniziale e l'iscrizione.
+            if (access.expires === Infinity && (await boardAccess(request, id)).rejection) return revoke();
             // Si leggono al massimo MAX_REPLAY_EVENTS + 1 righe: la sentinella
             // in più dice se il client è troppo indietro. Se lo è, o se
             // dichiara un `since` più avanti del server, si manda uno snapshot.

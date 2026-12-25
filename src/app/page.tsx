@@ -166,6 +166,28 @@ export default function Home() {
     }
   };
 
+  const [savingAccess, setSavingAccess] = useState<string | null>(null);
+  const toggleAccess = async (board: BoardSummary) => {
+    if (!adminToken || savingAccess) return;
+    if (board.googleOnly && !window.confirm("Consentire l’accesso a chiunque abbia il link?")) return;
+    setSavingAccess(board.id);
+    setError(null);
+    try {
+      const response = await fetch(`/api/boards/${board.id}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ googleOnly: !board.googleOnly }),
+      });
+      const result = await response.json();
+      if (!response.ok) return setError(result.error);
+      setBoards((items) => items.map((item) => item.id === board.id ? { ...item, googleOnly: result.googleOnly } : item));
+    } catch {
+      setError("Impossibile aggiornare l’accesso alla board.");
+    } finally {
+      setSavingAccess(null);
+    }
+  };
+
   const handleDelete = async (board: BoardSummary) => {
     if (!adminToken) return;
     const ok = window.confirm(`Eliminare la board "${board.title}"? L'operazione è definitiva.`);
@@ -245,7 +267,7 @@ export default function Home() {
           </form>
 
           <p className="mt-4 text-center text-xs leading-relaxed text-neutral-500">
-            Gli ospiti non devono accedere: apri il link di una board per partecipare.
+            Apri il link della board per partecipare. Alcune board richiedono un account Google.
           </p>
         </div>
       </div>
@@ -390,7 +412,7 @@ export default function Home() {
                 <li key={board.id} className="group relative">
                   <Link
                     href={`/board/${board.id}`}
-                    className="block h-full rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm hover:shadow-md hover:border-neutral-300 transition"
+                    className="block h-full rounded-2xl border border-neutral-200 bg-white p-4 pb-14 shadow-sm hover:shadow-md hover:border-neutral-300 transition"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <h2 className="text-sm font-semibold text-neutral-900 line-clamp-2 pr-7">{board.title}</h2>
@@ -403,6 +425,20 @@ export default function Home() {
                       <span>{formatDate(board.updatedAt)}</span>
                     </div>
                   </Link>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={board.googleOnly}
+                    aria-label={`Solo account Google per ${board.title}`}
+                    disabled={savingAccess !== null}
+                    onClick={() => void toggleAccess(board)}
+                    className="absolute bottom-3 left-4 flex items-center gap-2 text-xs text-neutral-700 py-1 cursor-pointer disabled:opacity-60"
+                  >
+                    <span className={`flex w-8 rounded-full p-0.5 ${board.googleOnly ? "bg-neutral-900 justify-end" : "bg-neutral-300"}`}>
+                      <span className="size-4 bg-white rounded-full shadow-sm" />
+                    </span>
+                    Solo account Google
+                  </button>
                   <button
                     type="button"
                     onClick={() => void handleDelete(board)}

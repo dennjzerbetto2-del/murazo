@@ -1,6 +1,7 @@
 import type { BoardComment, BoardTimer, CanvasElement } from "@/types";
 
 export interface BoardSummary {
+  googleOnly: boolean;
   id: string;
   title: string;
   elementCount: number;
