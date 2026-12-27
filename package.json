@@ -23,7 +23,7 @@
     "uuid": "^14.0.3",
     "y-webrtc": "^10.3.0",
     "yjs": "^13.6.33",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "^4",
