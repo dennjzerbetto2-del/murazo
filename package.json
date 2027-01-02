@@ -13,7 +13,7 @@
   "dependencies": {
     "jose": "^6",
     "konva": "^10.14.0",
-    "lucide-react": "^1.96.0",
+    "lucide-react": "^1.97.0",
     "nanoid": "^6.0.2",
     "next": "16.5.3",
     "pg": "^8.23.1",
